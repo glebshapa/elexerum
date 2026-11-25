@@ -1,0 +1,15 @@
+# Build artifacts
+build/
+*.o
+*.dSYM/
+
+# macOS clutter
+.DS_Store
+._*
+__MACOSX/
+
+# Editor / IDE metadata
+.vscode/
+.idea/
+*.xcodeproj/
+*.xcworkspace/

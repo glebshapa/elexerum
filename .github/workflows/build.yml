@@ -1,0 +1,39 @@
+name: Build macOS VST3 & PKG
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-macos:
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Universal VST3 (arm64 + x86_64)
+        run: ./build.sh
+
+      - name: Verify Universal Mach-O architectures
+        run: |
+          lipo -info build/Elexerum.vst3/Contents/MacOS/Elexerum
+          codesign --verify --strict --verbose build/Elexerum.vst3
+
+      - name: Build macOS .pkg installer
+        run: ./scripts/build-pkg.sh
+
+      - name: Package VST3 zip
+        run: |
+          mkdir -p dist
+          ditto -c -k --keepParent build/Elexerum.vst3 dist/Elexerum-macOS-VST3.zip
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Elexerum-macOS
+          path: |
+            dist/*.pkg
+            dist/*.zip
