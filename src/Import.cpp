@@ -770,8 +770,9 @@ Effect fx2(Patch& p, SV key, const Value& q)
         if (key == "FXConv") issue(p, "Convolution approximated with algorithmic reverb");
     } else if (key == "FXChorus" || key == "FXFlanger" || key == "FXPhaser" || key == "FXHyperD") {
         e.kind = key == "FXPhaser" ? FxKind::Phaser : key == "FXFlanger" ? FxKind::Flanger : FxKind::Chorus;
+        e.variant = key == "FXHyperD" ? 1 : 0;
         e.wet = unit(q.n("kParamWet", key == "FXHyperD" ? q.n("kParamDimEWet", 30) : 50) * .01f);
-        e.time = (key == "FXFlanger" ? .003f : .018f);
+        e.time = (key == "FXFlanger" ? .003f : key == "FXHyperD" ? .014f : .018f);
         e.depth = unit(.01f * q.n("kParamDepth", q.n("kParamDetune", 45)));
     } else if (key == "FXComp") {
         e.kind = FxKind::Compressor;
@@ -1437,8 +1438,8 @@ void readSerum1(Patch& p, Assets& assets, View b)
                     e.gain2 = 48.f * param(93) - 24.f; break;
             case 8: e.kind = FxKind::Filter; e.filter = filter1(p, param(142)); e.filter.enabled = true;
                     e.wet = param(141); e.frequency = param(143); e.resonance = param(144); e.drive = param(145); break;
-            case 9: e.kind = FxKind::Chorus; e.wet = std::max(param(147), param(153));
-                    e.depth = param(149); e.rate = .12f + 3.f * param(148); e.time = .015f; break;
+            case 9: e.kind = FxKind::Chorus; e.variant = 1; e.wet = std::max(param(147), param(153));
+                    e.depth = param(149); e.rate = .12f + 3.f * param(148); e.time = .014f; break;
         }
         const auto order = std::min<unsigned>(9, static_cast<unsigned>(integer(state, 0x3be0 + 4 * i)));
         rack.emplace_back(static_cast<int>(order * 10) + i, e);
@@ -1504,11 +1505,16 @@ std::shared_ptr<Patch> importPreset(Bytes bytes, const fs::path& origin, const f
     patch->name = origin.stem().string();
     Assets assets(*patch);
     const View input(bytes);
+    size_t firstNonWs = 0;
+    while (firstNonWs < input.size() && std::isspace(static_cast<unsigned char>(input[firstNonWs]))) ++firstNonWs;
+    if (firstNonWs < input.size() && input[firstNonWs] == '{') {
+        return parseElxp(input, origin, library);
+    }
     if (magic(input, 0, SV("XferJson\0", 9))) {
         readSerum2(*patch, assets, input);
         if (patch->name.empty()) patch->name = "Serum 2 Program";
     } else if (magic(input, 0, "CcnK")) readSerum1(*patch, assets, input);
-    else throw std::runtime_error("Expected a Serum .fxp or .SerumPreset file");
+    else throw std::runtime_error("Expected a Serum (.fxp, .SerumPreset) or Elexerum (.elxp) file");
     patch->original = std::move(bytes);
     return patch;
 }

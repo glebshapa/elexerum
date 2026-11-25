@@ -36,6 +36,15 @@ struct Table {
 std::shared_ptr<const Table> makeTable(std::vector<float> samples);
 std::shared_ptr<const Table> basicTable(int shape = 0);
 
+struct BuiltinTableInfo {
+    const char* id;
+    const char* name;
+};
+inline constexpr int builtinTableCount = 12;
+const BuiltinTableInfo& builtinTableInfo(int index);
+int findBuiltinTable(std::string_view idOrName);
+std::shared_ptr<const Table> builtinTable(int index);
+
 enum class OscKind { Table, Sample, Granular, Multisample, Noise };
 enum class Warp { Off, Sync, BendUp, BendDown, BendBoth, Pulse, Asym, Mirror, Quantize,
                   FM, PD, AM, Ring, EvenOdd, Lowpass, Tube, Fold };
@@ -60,6 +69,7 @@ struct Osc {
     float start{}, loopStart{}, loopEnd{1.f}, scan{1.f};
     float density{4.f}, grainLength{.25f}, grainJitter{}, grainPan{};
     int unison{1}, root{60}, stack{};
+    int builtinTableIndex{-1};
     std::string label;
     std::shared_ptr<const Table> table;
     std::shared_ptr<const Audio> sample;
@@ -97,6 +107,7 @@ enum class FxKind { Distortion, Delay, Reverb, Chorus, Flanger, Phaser, Compress
 struct Effect {
     FxKind kind{};
     int variant{};
+    bool enabled{true};
     float wet{1.f}, drive{.25f}, time{.25f}, timeR{.25f}, rate{.3f}, feedback{.35f},
           depth{.35f}, frequency{.5f}, resonance{.1f}, gain{}, frequency2{5000.f},
           gain2{}, width{1.f};
@@ -104,9 +115,10 @@ struct Effect {
     Filter filter;
 };
 struct Patch {
-    std::string name{"Init"}, author;
+    std::string name{"Init"}, author{"Elexerum"}, category{"Init"};
+    // format: 0 = Init, 1 = Serum 1 (.fxp), 2 = Serum 2 (.SerumPreset), 3 = Elexerum (.elxp / Factory)
     int format{}, polyphony{16};
-    bool legato{};
+    bool legato{}, modified{};
     float master{.7f}, tuning{}, bendUp{2.f}, bendDown{2.f}, glide{};
     std::array<Osc, 5> osc;
     std::array<Envelope, 4> env;
@@ -126,6 +138,25 @@ std::shared_ptr<Patch> importPreset(std::vector<std::uint8_t> bytes,
                                     const std::filesystem::path& library = {});
 std::shared_ptr<Patch> importFile(const std::filesystem::path& path,
                                   const std::filesystem::path& library = {});
+
+// Native .elxp serialization / deserialization
+std::vector<std::uint8_t> serializeElxp(const Patch& patch);
+std::shared_ptr<Patch> parseElxp(std::span<const std::uint8_t> bytes,
+                                 const std::filesystem::path& origin = {},
+                                 const std::filesystem::path& library = {},
+                                 const Patch* assetFallback = nullptr);
+bool saveElxpFile(const Patch& patch, const std::filesystem::path& path);
+
+// Built-in factory preset bank
+struct FactoryPresetMeta {
+    std::string name;
+    std::string category;
+    std::string author;
+    std::string description;
+};
+int factoryPresetCount();
+const FactoryPresetMeta& factoryPresetMeta(int index);
+std::shared_ptr<Patch> loadFactoryPreset(int index);
 
 enum Param : unsigned { Output, Cutoff, Resonance, Attack, Decay, Sustain, Release,
                         OscA, OscB, OscC, Sub, Noise, PositionA, PositionB, PositionC,

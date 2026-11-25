@@ -125,7 +125,7 @@ tresult Plugin::terminate()
 tresult Plugin::getControllerClassId(TUID id)
 {
     if (id) std::memset(id,0,16);
-    return kNotImplemented; // This component exposes its controller directly.
+    return kNotImplemented;
 }
 int32 Plugin::getBusCount(MediaType type, BusDirection direction)
 {
@@ -158,6 +158,7 @@ void Plugin::syncEngineNonRealtime()
             stale2 = std::move(current);
             current = published;
         }
+        pendingReset = false;
         engine.reset(current.get());
     }
 }
@@ -189,6 +190,7 @@ void Plugin::load(std::shared_ptr<const Patch> p, const Parameters* settings)
         std::lock_guard lock(patchMutex);
         stale = std::move(retired);
         published = std::move(p);
+        pendingReset = true;
         for (unsigned i = 0; i < ParamCount; ++i) {
             const float v = settings && !isMidi(i) ? (*settings)[i] :
                 i >= Macro1 && i <= Macro8 ? published->macros[i-Macro1] : paramSpec[i].initial;
@@ -198,13 +200,46 @@ void Plugin::load(std::shared_ptr<const Patch> p, const Parameters* settings)
     if (handler && !settings) handler->restartComponent(kParamValuesChanged);
 }
 
+void Plugin::updateLive(std::shared_ptr<const Patch> p)
+{
+    if (!p) return;
+    std::shared_ptr<const Patch> stale;
+    {
+        std::lock_guard lock(patchMutex);
+        stale = std::move(retired);
+        published = std::move(p);
+        pendingReset = false;
+    }
+    if (handler) {
+        IComponentHandler2* h2{};
+        if (handler->queryInterface(IComponentHandler2_iid, reinterpret_cast<void**>(&h2)) == kResultOk && h2) {
+            h2->setDirty(true);
+            h2->release();
+        }
+    }
+}
+
 void Plugin::receivePatch()
 {
     std::unique_lock lock(patchMutex,std::try_to_lock);
     if (!lock || current == published || retired) return;
     retired = std::move(current);
     current = published;
-    engine.reset(current.get());
+    const bool doReset = pendingReset;
+    pendingReset = false;
+    if (doReset) engine.reset(current.get());
+    else engine.updatePatch(current.get());
+}
+
+void Plugin::copyScope(float* out, std::size_t count) const
+{
+    if (!out || !count) return;
+    const unsigned w = scopeWrite.load(std::memory_order_acquire);
+    const std::size_t n = std::min(count, scopeSize);
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t idx = (w + scopeSize - n + i) % scopeSize;
+        out[i] = scopeRing[idx];
+    }
 }
 
 tresult Plugin::getState(IBStream* stream)
@@ -219,9 +254,9 @@ tresult Plugin::getState(IBStream* stream)
             for (unsigned i = 0; i < ParamCount; ++i)
                 params[i] = isMidi(i) ? paramSpec[i].initial : values[i].load(std::memory_order_relaxed);
         }
-        std::array<char,8> header{'E','L','X','R','V','S','T','1'};
+        std::array<char,8> header{'E','L','X','R','V','S','T','2'};
         if (!transfer(stream,header.data(),header.size(),false)) return kResultFalse;
-        std::uint32_t stateVersion = 1, count = ParamCount;
+        std::uint32_t stateVersion = 2, count = ParamCount;
         if (!stateNumber(stream,stateVersion,false) || !stateNumber(stream,count,false)) return kResultFalse;
         for (float value : params) {
             auto bits = std::bit_cast<std::uint32_t>(value);
@@ -232,6 +267,11 @@ tresult Plugin::getState(IBStream* stream)
         auto size = static_cast<std::uint32_t>(p->original.size());
         if (!stateNumber(stream,size,false) ||
             !transfer(stream,const_cast<std::uint8_t*>(p->original.data()),size,false)) return kResultFalse;
+        std::vector<std::uint8_t> overlay;
+        if (p->modified) overlay = serializeElxp(*p);
+        auto overlaySize = static_cast<std::uint32_t>(overlay.size());
+        if (!stateNumber(stream,overlaySize,false) ||
+            !transfer(stream,overlay.data(),overlaySize,false)) return kResultFalse;
         return kResultOk;
     } catch (...) { return kResultFalse; }
 }
@@ -240,11 +280,13 @@ tresult Plugin::setState(IBStream* stream)
 {
     try {
         std::array<char,8> header{};
-        if (!transfer(stream,header.data(),header.size(),true) ||
-            (std::memcmp(header.data(),"ELXRVST1",8) != 0 &&
-             std::memcmp(header.data(),"CNTRVST1",8) != 0)) return kResultFalse;
+        if (!transfer(stream,header.data(),header.size(),true)) return kResultFalse;
+        const bool v2 = std::memcmp(header.data(),"ELXRVST2",8) == 0;
+        const bool v1 = std::memcmp(header.data(),"ELXRVST1",8) == 0 ||
+                        std::memcmp(header.data(),"CNTRVST1",8) == 0;
+        if (!v1 && !v2) return kResultFalse;
         std::uint32_t stateVersion{}, count{};
-        if (!stateNumber(stream,stateVersion,true) || stateVersion != 1 ||
+        if (!stateNumber(stream,stateVersion,true) || stateVersion != (v2 ? 2u : 1u) ||
             !stateNumber(stream,count,true) || count != ParamCount) return kResultFalse;
         Parameters params;
         for (unsigned i = 0; i < count; ++i) {
@@ -259,13 +301,30 @@ tresult Plugin::setState(IBStream* stream)
         if (!stateNumber(stream,size,true) || size > maxPresetBytes) return kResultFalse;
         std::vector<std::uint8_t> bytes(size);
         if (!transfer(stream,bytes.data(),size,true)) return kResultFalse;
-        const auto before = patch();
-        auto p = before->original == bytes && before->origin == origin && before->library == library ? before :
-            size ? importPreset(std::move(bytes),origin,library) : initPatch();
-        if (!size && !library.empty() && p->library != library) {
-            auto init = initPatch(); init->library = library; p = std::move(init);
+        std::vector<std::uint8_t> overlay;
+        if (v2) {
+            std::uint32_t overlaySize{};
+            if (!stateNumber(stream,overlaySize,true) || overlaySize > 4 * 1024 * 1024) return kResultFalse;
+            overlay.resize(overlaySize);
+            if (!transfer(stream,overlay.data(),overlaySize,true)) return kResultFalse;
         }
-        load(std::move(p),&params);
+        const auto before = patch();
+        std::shared_ptr<const Patch> base;
+        if (overlay.empty() && !before->modified && before->original == bytes &&
+            before->origin == origin && before->library == library) {
+            base = before;
+        } else {
+            auto loaded = size ? importPreset(std::move(bytes),origin,library) : initPatch();
+            if (!size && !library.empty() && loaded->library != library) loaded->library = library;
+            if (!overlay.empty()) {
+                auto overlaid = parseElxp(overlay, origin, library, loaded.get());
+                overlaid->original = loaded->original;
+                overlaid->modified = true;
+                loaded = std::move(overlaid);
+            }
+            base = std::move(loaded);
+        }
+        load(std::move(base),&params);
         return kResultOk;
     } catch (...) { return kResultFalse; }
 }
@@ -301,6 +360,7 @@ tresult Plugin::setProcessing(TBool state)
     if (!state) {
         syncEngineNonRealtime();
         peak.store(0,std::memory_order_relaxed);
+        voicesCount.store(0,std::memory_order_relaxed);
     }
     return kResultOk;
 }
@@ -386,6 +446,7 @@ tresult Plugin::render(ProcessData& data, Sample** outs, int channels)
     }
 
     uint64 flags = channels >= 2 ? 3 : 1;
+    unsigned sw = scopeWrite.load(std::memory_order_relaxed);
     for (int32 i = 0; i < data.numSamples; ++i) {
         if (changed) applyChanges(i);
         while (hasEvent && next.sampleOffset <= i) { event(next); hasEvent = fetch(); }
@@ -397,9 +458,19 @@ tresult Plugin::render(ProcessData& data, Sample** outs, int channels)
             if (outs[1]) outs[1][i] = static_cast<Sample>(sample.r);
             if (sample.r != 0.f) flags &= ~uint64(2);
         }
+        if ((++scopeDecim & 1u) == 0u) {
+            scopeRing[sw % scopeSize] = 0.5f * (sample.l + sample.r);
+            ++sw;
+        }
     }
+    scopeWrite.store(sw, std::memory_order_release);
     data.outputs[0].silenceFlags = flags;
     peak.store(engine.level(),std::memory_order_relaxed);
+    voicesCount.store(engine.activeVoiceCount(), std::memory_order_relaxed);
+    for (int i = 0; i < 4; ++i) {
+        envLevel[i].store(engine.envTelemetry(i), std::memory_order_relaxed);
+        lfoPos[i].store(engine.lfoTelemetry(i), std::memory_order_relaxed);
+    }
     return kResultOk;
 }
 

@@ -13,11 +13,15 @@ class Engine {
 public:
     void prepare(double sampleRate);
     void reset(const Patch* patch);
+    void updatePatch(const Patch* patch);
     void noteOn(int note, int id, int channel, float velocity);
     void noteOff(int note, int id, int channel, float velocity);
     void polyPressure(int note, int id, int channel, float pressure);
     Stereo tick(const Parameters&, float tempo);
     float level() const { return peak; }
+    int activeVoiceCount() const { return liveVoices; }
+    float envTelemetry(int i) const { return i >= 0 && i < 4 ? liveEnv[i] : 0.f; }
+    float lfoTelemetry(int i) const { return i >= 0 && i < 4 ? liveLfo[i] : 0.f; }
 
 private:
     struct EnvelopeState {
@@ -72,14 +76,18 @@ private:
         std::vector<Stereo> delay;
         std::size_t at{}, count{};
         float phase{}, impulse{}, lastIn{}, envelope{};
+        std::array<float,3> bandEnv{};
         Stereo feedback{}, low{}, high{}, held{}, dc{};
+        Stereo xLow{}, xHigh{};
         std::array<std::array<float, 6>,2> allpass{};
+        std::array<Stereo, 2> diff{};
         FilterState filter;
         Stereo past(float frames) const;
         void write(Stereo);
         void clear();
     };
     struct HeldNote { int key{}, id{}, channel{}; float velocity{}; };
+    void recomputeModMask();
     Voice& allocate(int key);
     void begin(Voice&, int key, int id, int channel, float velocity, float from);
     void selectSample(Voice&, int index);
@@ -89,8 +97,12 @@ private:
     static Stereo sampleAt(const Audio&, double position);
     float rng();
     const Patch* p{};
+    unsigned modSourcesMask{};
     float sr{44100}, dt{1.f/44100}, peak{}, glissFrom{-1}, outputGain{.6f};
     float reverbDamp{.23f}, compAttack{.012f}, gainSmooth{.002f}, peakDecay{.9994f};
+    float ottLowAlpha{.025f}, ottHighAlpha{.32f};
+    int liveVoices{};
+    std::array<float,4> liveEnv{}, liveLfo{};
     bool pedal{};
     unsigned control{};
     unsigned long time{}, voiceAge{};

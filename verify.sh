@@ -13,7 +13,7 @@ if [[ ! -f "$target/Import.o" ]]; then
     ELEXERUM_ARCHS="$arch" "$root/build.sh"
 fi
 objs=()
-for name in Engine Import Model Metadata Flac debug entropy_common error_private fse_decompress \
+for name in Engine Import Model Presets FactoryPresets Metadata Flac debug entropy_common error_private fse_decompress \
     huf_decompress pool threading xxhash zstd_common zstd_ddict zstd_decompress zstd_decompress_block; do
     objs+=("$target/$name.o")
 done

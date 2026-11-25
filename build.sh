@@ -48,7 +48,7 @@ for arch in $archs; do
         xcrun clang "${cflags[@]}" -I "$deps/dr_libs" -c src/Flac.c -o "$target/Flac.o"
     fi
     objects+=("$target/Flac.o")
-    for c in src/Model.cpp src/Import.cpp src/Engine.cpp src/Plugin.cpp src/Editor.mm src/Metadata.mm; do
+    for c in src/Model.cpp src/Presets.mm src/FactoryPresets.cpp src/Import.cpp src/Engine.cpp src/Plugin.cpp src/Editor.mm src/Metadata.mm; do
         obj="$target/$(basename "${c%.*}").o"
         if [[ "$c" == *.mm ]]; then
             xcrun clang++ "${cppflags[@]}" -fobjc-arc -c "$c" -o "$obj"

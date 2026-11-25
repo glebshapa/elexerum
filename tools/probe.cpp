@@ -15,7 +15,7 @@ int main(int argc, char** argv)
         if (!fs::is_directory(path)) { files.push_back(path); continue; }
         for (const auto& entry : fs::directory_iterator(path)) {
             auto ext = entry.path().extension().string();
-            if (ext == ".fxp" || ext == ".SerumPreset") files.push_back(entry.path());
+            if (ext == ".fxp" || ext == ".SerumPreset" || ext == ".elxp") files.push_back(entry.path());
         }
     }
     std::sort(files.begin(),files.end());
@@ -67,6 +67,33 @@ int main(int argc, char** argv)
             ++failed;
         }
     }
-    std::cout << passed << " passed, " << failed << " failed.\n";
-    return failed || !passed ? 1 : 0;
+    int factoryPassed = 0;
+    for (int f = 0; f < factoryPresetCount(); ++f) {
+        auto patch = loadFactoryPreset(f);
+        auto roundtrip = parseElxp(serializeElxp(*patch));
+        engine->reset(roundtrip.get());
+        Parameters values;
+        for (unsigned i = 0; i < ParamCount; ++i)
+            values[i] = i >= Macro1 && i <= Macro8 ? roundtrip->macros[i - Macro1] : paramSpec[i].initial;
+        engine->noteOn(48, 1, 0, .85f);
+        engine->noteOn(55, 2, 0, .75f);
+        engine->noteOn(60, 3, 0, .70f);
+        float peak = 0;
+        for (int i = 0; i < 36000; ++i) {
+            if (i == 22000) {
+                engine->noteOff(48, 1, 0, 0);
+                engine->noteOff(55, 2, 0, 0);
+                engine->noteOff(60, 3, 0, 0);
+            }
+            const auto frame = engine->tick(values, 120);
+            if (!std::isfinite(frame.l) || !std::isfinite(frame.r))
+                throw std::runtime_error("non-finite factory render: " + roundtrip->name);
+            peak = std::max({peak, std::abs(frame.l), std::abs(frame.r)});
+        }
+        if (peak < .001f) throw std::runtime_error("silent factory render: " + roundtrip->name);
+        ++factoryPassed;
+    }
+    std::cout << "Factory bank (.elxp roundtrip + audio): " << factoryPassed << "/" << factoryPresetCount() << " passed.\n";
+    std::cout << passed << " external presets passed, " << failed << " failed.\n";
+    return failed ? 1 : 0;
 }

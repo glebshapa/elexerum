@@ -17,7 +17,7 @@ using namespace Steinberg::Vst;
 
 inline constexpr TUID classId = INLINE_UID(0x4E8C7A21,0x9B3F4D62,0xA7E51C84,0x3D62F910);
 inline constexpr const char* product = "Elexerum";
-inline constexpr const char* version = "0.1.0";
+inline constexpr const char* version = "0.2.0";
 
 class Plugin final : public IComponent, public IAudioProcessor, public IEditController,
                      public IMidiMapping, public IProcessContextRequirements {
@@ -63,12 +63,18 @@ public:
     tresult PLUGIN_API getMidiControllerAssignment(int32, int16, CtrlNumber, ParamID&) override;
 
     void load(std::shared_ptr<const Patch>, const Parameters* settings = nullptr);
+    void updateLive(std::shared_ptr<const Patch>);
     std::shared_ptr<const Patch> patch() const;
     void beginParam(ParamID);
     void editParam(ParamID, float);
     void endParam(ParamID);
     void preview(int note, bool on);
     float meter() const { return peak.load(std::memory_order_relaxed); }
+    int activeVoices() const { return voicesCount.load(std::memory_order_relaxed); }
+    float envTelemetry(int i) const { return i >= 0 && i < 4 ? envLevel[i].load(std::memory_order_relaxed) : 0.f; }
+    float lfoTelemetry(int i) const { return i >= 0 && i < 4 ? lfoPos[i].load(std::memory_order_relaxed) : 0.f; }
+    void copyScope(float* out, std::size_t count) const;
+
 private:
     struct Preview { int note; bool on; };
     struct ParamCursor {
@@ -87,11 +93,18 @@ private:
     mutable std::mutex patchMutex;
     std::shared_ptr<const Patch> published, current;
     mutable std::shared_ptr<const Patch> retired;
+    bool pendingReset{true};
     IComponentHandler* handler{};
     Engine engine;
     bool eventEnabled{true}, audioEnabled{true}, initialized{}, active{};
     SpeakerArrangement arrangement{SpeakerArr::kStereo};
     std::atomic<float> peak{};
+    std::atomic<int> voicesCount{};
+    std::array<std::atomic<float>, 4> envLevel{}, lfoPos{};
+    static constexpr std::size_t scopeSize = 512;
+    std::array<float, scopeSize> scopeRing{};
+    std::atomic<unsigned> scopeWrite{};
+    unsigned scopeDecim{};
     std::array<Preview,64> previews{};
     std::atomic<unsigned> previewRead{}, previewWrite{};
 };

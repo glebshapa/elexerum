@@ -9,6 +9,9 @@ using namespace elexerum;
 
 @interface NSView (ElexerumSmokeImport)
 - (void)loadURL:(NSURL*)url;
+- (void)selectTab:(NSInteger)tab;
+- (void)loadFactoryAt:(int)index;
+- (void)refresh:(NSTimer*)timer;
 @end
 
 namespace {
@@ -178,6 +181,12 @@ int main(int argc,char** argv)
                 }
                 check(peak>.0001f,"silent output");
                 if (argc>3) {
+                    if (argc > 5 && std::strcmp(argv[5], "factory") == 0) {
+                        [content loadFactoryAt:0];
+                        one.render();
+                    }
+                    [content refresh:nil];
+                    if (argc > 4) [content selectTab:std::atoi(argv[4])];
                     NSBitmapImageRep* bitmap=[content bitmapImageRepForCachingDisplayInRect:content.bounds];
                     [content cacheDisplayInRect:content.bounds toBitmapImageRep:bitmap];
                     NSData* png=[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
