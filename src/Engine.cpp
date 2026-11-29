@@ -16,15 +16,91 @@ float ratio(float semis) { return std::exp2(std::clamp(semis,-144.f,144.f) / 12.
 float filterCoef(float normalized, float sr) {
     return std::tan(pi * std::clamp(cutoffHz(normalized) / sr, .00002f, .43f));
 }
+float filterCoefHz(float hz, float sr) {
+    return std::tan(pi * std::clamp(hz / sr, .00002f, .43f));
+}
 float sourceValue(const std::array<float,39>& src, const Mod& mod) {
     const float x = src[mod.source];
     return (mod.bipolar ? 2.f * x - 1.f : x) * mod.amount * (mod.aux ? src[mod.aux] : 1.f);
 }
+bool oscHasSignal(const Osc& o) {
+    return o.table != nullptr || o.sample != nullptr || o.kind == OscKind::Noise || !o.regions.empty();
 }
+float evalLfoCurve(const LFO& lfo, float phase) {
+    const float x = unit(phase) * static_cast<float>(lfo.curve.size() - 1);
+    const auto k = static_cast<size_t>(x);
+    return mix(lfo.curve[k], lfo.curve[std::min(k + 1, lfo.curve.size() - 1)], x - static_cast<float>(k));
+}
+
+struct BiquadCoeffs { float b0{1}, b1{}, b2{}, a1{}, a2{}; };
+BiquadCoeffs makeBiquad(int type, float freq, float gainDb, float Q, float sr) {
+    // type: 0=LowShelf, 1=HighShelf, 2=Peaking, 3=HighPass, 4=LowPass
+    const float fc = std::clamp(freq, 18.f, sr * 0.46f);
+    const float w0 = 2.f * pi * fc / sr;
+    const float cw = std::cos(w0);
+    const float sw = std::sin(w0);
+    const float q = std::clamp(Q, 0.35f, 12.f);
+    const float A = std::pow(10.f, std::clamp(gainDb, -24.f, 24.f) / 40.f);
+    const float alpha = sw / (2.f * q);
+    float b0 = 1.f, b1 = 0.f, b2 = 0.f, a0 = 1.f, a1 = 0.f, a2 = 0.f;
+    switch (type) {
+        case 0: { // Low Shelf
+            const float sq = 2.f * std::sqrt(A) * sw / (2.f * std::max(0.5f, q));
+            b0 = A * ((A + 1.f) - (A - 1.f) * cw + sq);
+            b1 = 2.f * A * ((A - 1.f) - (A + 1.f) * cw);
+            b2 = A * ((A + 1.f) - (A - 1.f) * cw - sq);
+            a0 = (A + 1.f) + (A - 1.f) * cw + sq;
+            a1 = -2.f * ((A - 1.f) + (A + 1.f) * cw);
+            a2 = (A + 1.f) + (A - 1.f) * cw - sq;
+            break;
+        }
+        case 1: { // High Shelf
+            const float sq = 2.f * std::sqrt(A) * sw / (2.f * std::max(0.5f, q));
+            b0 = A * ((A + 1.f) + (A - 1.f) * cw + sq);
+            b1 = -2.f * A * ((A - 1.f) + (A + 1.f) * cw);
+            b2 = A * ((A + 1.f) + (A - 1.f) * cw - sq);
+            a0 = (A + 1.f) - (A - 1.f) * cw + sq;
+            a1 = 2.f * ((A - 1.f) - (A + 1.f) * cw);
+            a2 = (A + 1.f) - (A - 1.f) * cw - sq;
+            break;
+        }
+        case 2: { // Peaking EQ
+            b0 = 1.f + alpha * A;
+            b1 = -2.f * cw;
+            b2 = 1.f - alpha * A;
+            a0 = 1.f + alpha / A;
+            a1 = -2.f * cw;
+            a2 = 1.f - alpha / A;
+            break;
+        }
+        case 3: { // High-Pass (Low Cut)
+            b0 = (1.f + cw) * 0.5f;
+            b1 = -(1.f + cw);
+            b2 = (1.f + cw) * 0.5f;
+            a0 = 1.f + alpha;
+            a1 = -2.f * cw;
+            a2 = 1.f - alpha;
+            break;
+        }
+        case 4: { // Low-Pass (High Cut)
+            b0 = (1.f - cw) * 0.5f;
+            b1 = 1.f - cw;
+            b2 = (1.f - cw) * 0.5f;
+            a0 = 1.f + alpha;
+            a1 = -2.f * cw;
+            a2 = 1.f - alpha;
+            break;
+        }
+    }
+    const float inv = 1.f / std::max(std::abs(a0), 1.e-6f);
+    return {b0 * inv, b1 * inv, b2 * inv, a1 * inv, a2 * inv};
+}
+} // namespace
 
 float Engine::EnvelopeState::step(const Envelope& e, float dt)
 {
-    auto run = [&](float length) { progress = unit(progress + dt / std::max(length, dt)); };
+    const float minTime = std::max(dt, 0.0005f);
+    auto run = [&](float length) { progress = unit(progress + dt / std::max(length, minTime)); };
     switch (stage) {
         case Idle: return 0;
         case Attack:
@@ -56,7 +132,7 @@ float Engine::EnvelopeState::step(const Envelope& e, float dt)
 
 Stereo Engine::FilterState::run(Stereo in, const Filter& f, float g, float sr)
 {
-    constexpr unsigned mask = 2047;
+    constexpr unsigned mask = 4095;
     float result[2]{};
     const float reso = unit(f.resonance);
     const float wet = unit(f.wet);
@@ -64,15 +140,6 @@ Stereo Engine::FilterState::run(Stereo in, const Filter& f, float g, float sr)
     float vals[]{in.l, in.r};
     const float drive = 1.f + 7.f * unit(f.drive);
     const float invDriveRoot = f.drive > .0001f ? 1.f / std::sqrt(drive) : 1.f;
-    float stageDamp[2]{2.f - 1.94f * reso, 2.f - 1.94f * reso};
-    if (stages == 2) {
-        stageDamp[0] = 1.414f - .65f * reso;
-        stageDamp[1] = 2.f - 1.90f * reso;
-    }
-    float stageA[2]{
-        1.f / (1.f + g * (g + stageDamp[0])),
-        1.f / (1.f + g * (g + stageDamp[1]))
-    };
 
     if (f.mode == FilterMode::Comb) {
         const float back = std::clamp(sr / cutoffHz(f.cut), 1.f, static_cast<float>(mask - 1));
@@ -93,6 +160,86 @@ Stereo Engine::FilterState::run(Stereo in, const Filter& f, float g, float sr)
         return {result[0], result[1]};
     }
 
+    if (f.mode == FilterMode::Ladder) {
+        // 4-pole Zero-Delay Feedback Moog/303 Ladder with internal stage saturation
+        const float G = g / (1.f + g);
+        const float G2 = G * G;
+        const float G3 = G2 * G;
+        const float G4 = G2 * G2;
+        const float k = 3.92f * reso;
+        const float comp = 1.f + 0.42f * k;
+        const float invDen = 1.f / (1.f + k * G4);
+        for (int c = 0; c < 2; ++c) {
+            float x = vals[c];
+            if (f.drive > .0001f) x = std::tanh(x * drive) * invDriveRoot;
+            float& s0 = poles[c][0].one;
+            float& s1 = poles[c][0].two;
+            float& s2 = poles[c][1].one;
+            float& s3 = poles[c][1].two;
+            const float S = G3 * s0 + G2 * s1 + G * s2 + s3;
+            float u = (x * comp - k * S) * invDen;
+            u = std::tanh(u * (1.f + 0.6f * unit(f.drive)));
+            auto stage = [&](float inS, float& st) {
+                const float v = (inS - st) * G;
+                const float y = v + st;
+                st = y + v;
+                return y;
+            };
+            float y = stage(u, s0);
+            y = stage(std::tanh(y), s1);
+            y = stage(y, s2);
+            y = stage(y, s3);
+            result[c] = mix(vals[c], y, wet);
+        }
+        ++cursor;
+        return {result[0], result[1]};
+    }
+
+    if (f.mode == FilterMode::Formant) {
+        // Dual parallel resonant bandpass vowel filter (A -> E -> I -> O -> U)
+        constexpr float f1v[5]{730.f, 530.f, 270.f, 570.f, 300.f};
+        constexpr float f2v[5]{1090.f, 1840.f, 2290.f, 840.f, 870.f};
+        const float seg = unit(f.cut) * 4.f;
+        const int k = std::clamp(static_cast<int>(seg), 0, 3);
+        const float t = seg - static_cast<float>(k);
+        const float g1 = filterCoefHz(mix(f1v[k], f1v[k + 1], t), sr);
+        const float g2 = filterCoefHz(mix(f2v[k], f2v[k + 1], t), sr);
+        const float damp = mix(0.45f, 0.08f, reso);
+        const float a1 = 1.f / (1.f + g1 * (g1 + damp));
+        const float a2 = 1.f / (1.f + g2 * (g2 + damp));
+        const float gainNorm = mix(1.0f, 0.42f, reso);
+        for (int c = 0; c < 2; ++c) {
+            float x = vals[c];
+            if (f.drive > .0001f) x = std::tanh(x * drive) * invDriveRoot;
+            auto& p1 = poles[c][0];
+            const float b1 = a1 * (p1.one + g1 * (x - p1.two));
+            const float l1 = p1.two + g1 * b1;
+            p1.one = 2.f * b1 - p1.one;
+            p1.two = 2.f * l1 - p1.two;
+
+            auto& p2 = poles[c][1];
+            const float b2 = a2 * (p2.one + g2 * (x - p2.two));
+            const float l2 = p2.two + g2 * b2;
+            p2.one = 2.f * b2 - p2.one;
+            p2.two = 2.f * l2 - p2.two;
+
+            const float y = std::tanh((b1 * 0.90f + b2 * 0.72f) * gainNorm * 1.35f);
+            result[c] = mix(vals[c], y, wet);
+        }
+        ++cursor;
+        return {result[0], result[1]};
+    }
+
+    float stageDamp[2]{2.f - 1.94f * reso, 2.f - 1.94f * reso};
+    if (stages == 2) {
+        stageDamp[0] = 1.414f - .65f * reso;
+        stageDamp[1] = 2.f - 1.90f * reso;
+    }
+    float stageA[2]{
+        1.f / (1.f + g * (g + stageDamp[0])),
+        1.f / (1.f + g * (g + stageDamp[1]))
+    };
+
     for (int c = 0; c < 2; ++c) {
         float x = vals[c];
         if (f.drive > .0001f) x = std::tanh(x * drive) * invDriveRoot;
@@ -111,7 +258,9 @@ Stereo Engine::FilterState::run(Stereo in, const Filter& f, float g, float sr)
                 case FilterMode::Band: x = b; break;
                 case FilterMode::Notch: x = high + low; break;
                 case FilterMode::Peak: x = low - high; break;
-                case FilterMode::Comb: break;
+                case FilterMode::Comb:
+                case FilterMode::Ladder:
+                case FilterMode::Formant: break;
             }
         }
         result[c] = mix(vals[c], x, wet);
@@ -123,9 +272,16 @@ Stereo Engine::FilterState::run(Stereo in, const Filter& f, float g, float sr)
 void Engine::EffectState::clear()
 {
     at = count = 0;
+    for (auto& buf : fdn) std::fill(buf.begin(), buf.end(), 0.f);
+    fdnAt = {};
+    fdnLp = {};
+    fdnDc = {};
     phase = impulse = lastIn = envelope = 0;
     bandEnv = {};
+    gr = {};
     feedback = low = high = held = dc = xLow = xHigh = {};
+    eqLo.clear();
+    eqHi.clear();
     allpass = {};
     diff = {};
     filter = {};
@@ -174,13 +330,18 @@ void Engine::prepare(double sampleRate)
 {
     sr = static_cast<float>(std::clamp(sampleRate, 8000.0, 384000.0));
     dt = 1.f / sr;
-    reverbDamp = 1.f - std::exp(-2.f * pi * 2600.f * dt);
+    dcAlpha = std::clamp(1.f - std::exp(-2.f * pi * 20.f * dt), 1.e-5f, .1f);
     compAttack = 1.f - std::exp(-dt / .002f);
     gainSmooth = 1.f - std::exp(-dt / .01f);
     peakDecay = std::exp(-dt / .035f);
+    stealDecay = std::exp(-dt / .002f);
     ottLowAlpha = std::clamp(1.f - std::exp(-2.f * pi * 180.f * dt), .0005f, .9f);
     ottHighAlpha = std::clamp(1.f - std::exp(-2.f * pi * 2500.f * dt), .001f, .9f);
-    for (auto& effect : fx) effect.delay.resize(static_cast<size_t>(sr * 2.05f) + 8);
+    const auto fdnLen = static_cast<size_t>(sr * 0.10f) + 64;
+    for (auto& effect : fx) {
+        effect.delay.resize(static_cast<size_t>(sr * 2.05f) + 8);
+        for (auto& buf : effect.fdn) buf.resize(fdnLen, 0.f);
+    }
     reset(p);
 }
 
@@ -194,11 +355,14 @@ void Engine::reset(const Patch* patch)
         const auto fxCount = std::min(p->effects.size(), fxModel.size());
         std::copy_n(p->effects.begin(), fxCount, fxModel.begin());
     }
+    antiClick = {};
     control = 0;
     peak = 0;
     liveVoices = 0;
     liveEnv = {};
     liveLfo = {};
+    freeLfoPhase = {};
+    liveSources = {};
     pedal = false;
     heldCount = 0;
     glissFrom = -1;
@@ -221,7 +385,19 @@ void Engine::updatePatch(const Patch* patch)
         if (!prev || i >= prev->effects.size() || prev->effects[i].kind != p->effects[i].kind)
             fx[i].clear();
     }
+    for (size_t i = fxCount; i < fx.size(); ++i) fx[i].gr = {};
     std::copy_n(p->effects.begin(), fxCount, fxModel.begin());
+
+    // Gracefully release voices beyond a reduced polyphony limit (prevents ghost voices)
+    const int limit = std::clamp(p->polyphony, 1, static_cast<int>(voices.size()));
+    for (int i = limit; i < static_cast<int>(voices.size()); ++i) {
+        if (voices[i].key >= 0) {
+            voices[i].held = false;
+            voices[i].sustained = false;
+            for (auto& env : voices[i].envelope) env.release();
+        }
+    }
+
     // Re-sync sample pointers safely for playing voices if an oscillator's sample/regions changed
     for (auto& v : voices) {
         if (v.key < 0) continue;
@@ -269,6 +445,8 @@ void Engine::selectSample(Voice& v, int i)
     auto& s = v.osc[i];
     s.sample = o.sample.get();
     s.root = o.root;
+    s.regionGain = 1.f;
+    s.regionTune = 0.f;
     s.regionLoop = false;
     s.regionLoopStart = 0;
     s.regionLoopEnd = 0;
@@ -291,10 +469,15 @@ void Engine::selectSample(Voice& v, int i)
                  * static_cast<double>(s.sample->left.size() - 1);
 }
 
-void Engine::begin(Voice& v, int key, int id, int channel, float velocity, float from)
+void Engine::begin(Voice& v, int key, int id, int channel, float velocity, float from, float tuning)
 {
+    // Anti-click crossfade residual when stealing an audible voice
+    if (v.key >= 0 && v.envelope[0].stage != EnvelopeState::Idle) {
+        antiClick += v.lastOut;
+    }
     v = {};
     v.key = key; v.id = id; v.channel = channel; v.velocity = unit(velocity);
+    v.tuning = std::clamp(tuning, -48.f, 48.f);
     v.noteFloat = from < 0 ? static_cast<float>(key) : from;
     v.age = ++voiceAge;
     v.held = true;
@@ -306,13 +489,13 @@ void Engine::begin(Voice& v, int key, int id, int channel, float velocity, float
         auto& s = v.osc[i];
         for (int j = 0; j < 16; ++j)
             s.phase[j] = wrap(o.phase + (o.randomPhase > 0 ? o.randomPhase * (rng() - .5f) : 0.f));
-        selectSample(v,i);
+        selectSample(v, i);
     }
     for (int i = 0; i < 10; ++i) v.lfoPhase[i] = p->lfos[i].phase;
     control = 0;
 }
 
-void Engine::noteOn(int note, int id, int channel, float velocity)
+void Engine::noteOn(int note, int id, int channel, float velocity, float tuning)
 {
     if (!p || note < 0 || note > 127) return;
     if (velocity <= 0) { noteOff(note, id, channel, 0); return; }
@@ -321,16 +504,29 @@ void Engine::noteOn(int note, int id, int channel, float velocity)
             std::move(held.begin()+1, held.end(), held.begin());
             --heldCount;
         }
-        held[heldCount++] = {note,id,channel,velocity};
+        held[heldCount++] = {note, id, channel, velocity, tuning};
         auto& voice = voices[0];
         if (p->legato && voice.key >= 0 && voice.held) {
-            voice.key = note; voice.id = id; voice.channel = channel; voice.velocity = unit(velocity);
+            voice.key = note; voice.id = id; voice.channel = channel;
+            voice.velocity = unit(velocity); voice.tuning = std::clamp(tuning, -48.f, 48.f);
+            glissFrom = static_cast<float>(note);
             control = 0;
             return;
         }
     }
+    bool shouldGlide = false;
+    if (p->glide > .0001f && glissFrom >= 0.f) {
+        if (p->glideAlways || p->polyphony == 1) {
+            shouldGlide = true;
+        } else {
+            // In poly mode without Always, only glide when legato from an already-held note (>15ms old)
+            for (const auto& v : voices) {
+                if (v.key >= 0 && v.held && v.seconds > 0.015f) { shouldGlide = true; break; }
+            }
+        }
+    }
     auto& voice = allocate(note);
-    begin(voice, note, id, channel, velocity, p->glide > .0001f ? glissFrom : -1.f);
+    begin(voice, note, id, channel, velocity, shouldGlide ? glissFrom : -1.f, tuning);
     glissFrom = static_cast<float>(note);
 }
 
@@ -346,14 +542,16 @@ void Engine::noteOff(int note, int id, int channel, float velocity)
             break;
         }
     }
-    const int limit = std::clamp(p->polyphony, 1, static_cast<int>(voices.size()));
-    for (int i = 0; i < limit; ++i) {
-        auto& v = voices[i];
+    for (auto& v : voices) {
         if (v.key < 0 || !v.held || v.channel != channel || (id >= 0 && v.id >= 0 ? v.id != id : v.key != note)) continue;
-        if (p->polyphony == 1 && heldCount > 0) {
+        if (p->polyphony == 1 && heldCount > 0 && &v == &voices[0]) {
             auto n = held[heldCount-1];
-            if (p->legato) { v.key = n.key; v.id = n.id; v.channel = n.channel; v.velocity = n.velocity; }
-            else begin(v,n.key,n.id,n.channel,n.velocity,v.noteFloat);
+            if (p->legato) {
+                v.key = n.key; v.id = n.id; v.channel = n.channel;
+                v.velocity = unit(n.velocity); v.tuning = std::clamp(n.tuning, -48.f, 48.f);
+            } else {
+                begin(v, n.key, n.id, n.channel, n.velocity, v.noteFloat, n.tuning);
+            }
             control = 0;
             return;
         }
@@ -380,13 +578,11 @@ void Engine::updateVoice(Voice& v, const Parameters& params, float tempo)
     for (int i = 0; i < 10; ++i) {
         const auto& lfo = p->lfos[i];
         const float hz = lfo.rate * (lfo.synced ? tempo / 60.f : 1.f);
-        const float phase = lfo.free ? wrap(static_cast<float>(std::fmod(time * dt * hz + lfo.phase, 1.0))) :
+        const float phase = lfo.free ? wrap(freeLfoPhase[i] + lfo.phase) :
                             lfo.oneShot ? std::min(1.f, v.lfoPhase[i]) : wrap(v.lfoPhase[i]);
-        const float x = phase * (lfo.curve.size()-1);
-        const auto k = static_cast<size_t>(x);
         const float elapsed = v.seconds - lfo.delay;
         const float fade = elapsed < 0 ? 0 : lfo.rise > 0 ? unit(elapsed / lfo.rise) : 1.f;
-        s[6+i] = fade * mix(lfo.curve[k],lfo.curve[std::min(k+1,lfo.curve.size()-1)], x-k);
+        s[6+i] = fade * evalLfoCurve(lfo, phase);
         v.lfoIncrement[i] = hz * dt;
     }
     s[16] = v.velocity; s[17] = v.key / 127.f; s[18] = params[Pressure]; s[19] = v.aftertouch;
@@ -397,7 +593,7 @@ void Engine::updateVoice(Voice& v, const Parameters& params, float tempo)
     v.env = p->env;
     v.modelFilter = p->filters;
     std::array<float,5> level, semis, balance, frame, detune, width;
-    float tune = p->tuning;
+    float tune = p->tuning + v.tuning;
     v.amp = 1;
     v.master = p->master;
     constexpr std::array<Param,5> levels{OscA,OscB,OscC,Noise,Sub};
@@ -470,11 +666,12 @@ void Engine::updateVoice(Voice& v, const Parameters& params, float tempo)
     }
     for (int i = 0; i < 5; ++i) {
         const auto& o = p->osc[i]; auto& d = v.osc[i];
-        const bool needed = o.enabled || ((modSourcesMask & (1u << i)) != 0 && o.table != nullptr);
+        const bool needed = o.enabled || ((modSourcesMask & (1u << i)) != 0 && oscHasSignal(o));
         if (!needed) continue;
         d.gain = square(unit(level[i])) * 2.f * params[levels[i]] * d.regionGain;
         const float pitch = (o.tracking ? v.noteFloat : 60.f) + semis[i] + tune + d.regionTune;
-        d.sampleStep = d.sample ? static_cast<float>(d.sample->rate * dt) * ratio(pitch - d.root) : 0;
+        d.sampleStep = d.sample ? static_cast<float>(d.sample->rate * dt) * ratio(pitch - d.root)
+                                : ratio(pitch - 60.f);
         if (o.table) d.frame = unit(frame[i]) * (o.table->frames - 1);
         const int unison = std::clamp(o.unison, 1, 16);
         for (int j = 0; j < unison; ++j) {
@@ -626,10 +823,26 @@ Stereo Engine::oscSample(Voice& v, int i)
             }
         }
     } else if (o.kind == OscKind::Noise) {
-        const float white = rng()*2.f-1.f;
-        d.pink = .95f*d.pink + .05f*white;
-        const float y = o.pink ? d.pink*3.4f : white;
-        value = {y,y};
+        // Sample-rate-independent pitched S&H + 3-pole Paul Kellet Pink approximation
+        const float rate = std::clamp(d.sampleStep * (44100.f * dt), 0.002f, 1.f);
+        d.noiseClock += rate;
+        if (d.noiseClock >= 1.f || rate >= 0.999f) {
+            d.noiseClock = rate >= 0.999f ? 0.f : wrap(d.noiseClock);
+            const float white = rng() * 2.f - 1.f;
+            if (o.pink) {
+                const float sc = std::clamp(44100.f * dt, 0.1f, 2.f);
+                const float a0 = std::clamp(0.00235f * sc, 0.0002f, 0.5f);
+                const float a1 = std::clamp(0.0391f * sc, 0.001f, 0.6f);
+                const float a2 = std::clamp(0.312f * sc, 0.01f, 0.85f);
+                d.pink  += a0 * (white - d.pink);
+                d.pink1 += a1 * (white - d.pink1);
+                d.pink2 += a2 * (white - d.pink2);
+                d.noiseHold = std::clamp((d.pink * 1.4f + d.pink1 * 0.9f + d.pink2 * 0.5f + white * 0.12f) * 1.15f, -1.5f, 1.5f);
+            } else {
+                d.noiseHold = white;
+            }
+        }
+        value = {d.noiseHold, d.noiseHold};
     }
     if (!o.table) {
         for (int w = 0; w < 2; ++w) {
@@ -647,7 +860,7 @@ Stereo Engine::oscSample(Voice& v, int i)
 
 Stereo Engine::effect(Stereo in, const Effect& e, EffectState& s, float tempo)
 {
-    if (!e.enabled) return in;
+    if (!e.enabled) { s.gr = {}; return in; }
     const float wet = unit(e.wet);
     if (wet < .00001f) {
         if (!s.count) return in;
@@ -679,15 +892,28 @@ Stereo Engine::effect(Stereo in, const Effect& e, EffectState& s, float tempo)
             const auto l = s.past(std::clamp(e.time*clock,.004f,2.f)*sr);
             const auto r = s.past(std::clamp(e.timeR*clock,.004f,2.f)*sr);
             const float f = std::clamp(e.feedback,-.89f,.89f);
-            const Stereo y{l.l,r.r};
+            Stereo y{l.l, r.r};
+            // Feedback lowpass tape damping
+            const float damp = unit(e.damp);
+            if (damp > 0.01f) {
+                const float cut = mix(18000.f, 650.f, std::sqrt(damp));
+                const float alpha = std::clamp(1.f - std::exp(-2.f * pi * cut * dt), 0.002f, 0.99f);
+                s.low.l += alpha * (y.l - s.low.l);
+                s.low.r += alpha * (y.r - s.low.r);
+                y = s.low;
+            }
             s.write({softLimit(in.l + (e.variant ? y.r : y.l)*f),
                      softLimit(in.r + (e.variant ? y.l : y.r)*f)});
             return {in.l+wet*y.l,in.r+wet*y.r};
         }
         case FxKind::Reverb: {
-            // 2-stage input diffusion allpasses + 6-tap modulated cross-coupled stereo FDN
+            // Pre-delay + 2-stage input diffusion + 4-channel modulated Hadamard FDN
+            s.write(in);
+            const Stereo pre = e.preDelay > 0.001f
+                ? s.past(std::clamp(e.preDelay, 0.001f, 0.25f) * sr)
+                : in;
             constexpr float gDiff = 0.52f;
-            Stereo diffused = in;
+            Stereo diffused = pre;
             for (int st = 0; st < 2; ++st) {
                 const float dl = s.diff[st].l - gDiff * diffused.l;
                 s.diff[st].l = diffused.l + gDiff * dl;
@@ -696,28 +922,51 @@ Stereo Engine::effect(Stereo in, const Effect& e, EffectState& s, float tempo)
                 s.diff[st].r = diffused.r + gDiff * dr;
                 diffused.r = dr;
             }
-            s.phase = wrap(s.phase + 0.42f * dt);
-            const float mod = std::sin(2.f * pi * s.phase) * 0.0006f;
-            constexpr float seconds[]{.0297f,.0371f,.0437f,.0531f,.0671f,.0793f};
-            constexpr float gains[]{.18f,-.15f,.16f,-.14f,.15f,-.13f};
-            Stereo y{};
-            for (int i = 0; i < 6; ++i) {
-                const float t = seconds[i] + (i % 2 ? mod : -mod);
-                const auto a = s.past(t * sr);
-                const float g = gains[i];
-                if (i % 2) y += {a.r * g, a.l * g};
-                else y += a * g;
+            s.phase = wrap(s.phase + 0.37f * dt);
+            const float angle = 2.f * pi * s.phase;
+            const float mod0 = std::sin(angle) * 0.00055f;
+            const float mod1 = std::cos(angle) * 0.00055f;
+            constexpr float lengths[4]{0.0297f, 0.0371f, 0.0437f, 0.0531f};
+            const float mods[4]{mod0, mod1, -mod0, -mod1};
+            const float dampCut = mix(14000.f, 1100.f, unit(e.damp));
+            const float lpAlpha = std::clamp(1.f - std::exp(-2.f * pi * dampCut * dt), 0.004f, 0.99f);
+            const float decay = std::max(0.15f, e.time);
+
+            float d[4]{};
+            for (int k = 0; k < 4; ++k) {
+                const auto& buf = s.fdn[k];
+                const size_t sz = buf.size();
+                if (sz < 8) continue;
+                const float frames = std::clamp((lengths[k] + mods[k]) * sr, 1.f, static_cast<float>(sz - 3));
+                const auto whole = static_cast<size_t>(frames);
+                const float frac = frames - static_cast<float>(whole);
+                const size_t i0 = (s.fdnAt[k] + sz - whole) % sz;
+                const size_t i1 = (i0 + sz - 1) % sz;
+                float val = mix(buf[i0], buf[i1], frac);
+                // Per-line high-cut damping + sample-rate-independent DC blocker
+                s.fdnLp[k] += lpAlpha * (val - s.fdnLp[k]);
+                s.fdnDc[k] += dcAlpha * (s.fdnLp[k] - s.fdnDc[k]);
+                const float g = std::clamp(std::pow(10.f, -3.f * lengths[k] / decay), 0.12f, 0.968f);
+                d[k] = (s.fdnLp[k] - s.fdnDc[k]) * g;
             }
-            s.low.l += reverbDamp*(y.l-s.low.l);
-            s.low.r += reverbDamp*(y.r-s.low.r);
-            s.dc.l += .0005f*(s.low.l-s.dc.l);
-            s.dc.r += .0005f*(s.low.r-s.dc.r);
-            const Stereo damped{s.low.l - s.dc.l, s.low.r - s.dc.r};
-            const float tail = std::clamp(std::exp(-.36f/std::max(.15f,e.time)),.12f,.95f);
-            s.write({softLimit(diffused.l+tail*damped.r), softLimit(diffused.r+tail*damped.l)});
-            const float mono = .5f*(y.l+y.r);
-            return {in.l*(1.f-.35f*wet)+wet*mix(mono,y.l,unit(e.width)),
-                    in.r*(1.f-.35f*wet)+wet*mix(mono,y.r,unit(e.width))};
+            // Orthonormal 4x4 Hadamard feedback matrix
+            const float h[4]{
+                0.5f * (d[0] + d[1] + d[2] + d[3]),
+                0.5f * (d[0] - d[1] + d[2] - d[3]),
+                0.5f * (d[0] + d[1] - d[2] - d[3]),
+                0.5f * (d[0] - d[1] - d[2] + d[3]),
+            };
+            const float inj[4]{diffused.l * 0.55f, diffused.r * 0.55f, diffused.l * 0.45f, -diffused.r * 0.45f};
+            for (int k = 0; k < 4; ++k) {
+                auto& buf = s.fdn[k];
+                if (buf.empty()) continue;
+                buf[s.fdnAt[k]] = softLimit(inj[k] + h[k]);
+                if (++s.fdnAt[k] >= buf.size()) s.fdnAt[k] = 0;
+            }
+            const Stereo y{(d[0] + d[2]) * 0.58f, (d[1] + d[3]) * 0.58f};
+            const float mono = .5f * (y.l + y.r);
+            return {in.l * (1.f - .35f * wet) + wet * mix(mono, y.l, unit(e.width)),
+                    in.r * (1.f - .35f * wet) + wet * mix(mono, y.r, unit(e.width))};
         }
         case FxKind::Chorus:
         case FxKind::Flanger: {
@@ -793,6 +1042,9 @@ Stereo Engine::effect(Stereo in, const Effect& e, EffectState& s, float tempo)
                         // Upward OTT lift capped at +10dB
                         gain = std::min(3.16f, std::pow((threshold * 0.45f) / env, 0.38f));
                     }
+                    // Normalized telemetry: 0..1 activity (compression down or upward lift)
+                    const float grMag = mag > 1.e-4f ? std::clamp(std::abs(std::log2(std::max(gain, 0.05f))) * 0.45f, 0.f, 1.f) : 0.f;
+                    s.gr[b] = std::max(grMag, s.gr[b] * peakDecay);
                     sum += bands[b] * (gain * bandBoost[b]);
                 }
                 out = sum * db(e.gain);
@@ -801,19 +1053,37 @@ Stereo Engine::effect(Stereo in, const Effect& e, EffectState& s, float tempo)
                 s.envelope += (x-s.envelope) * (x > s.envelope ? compAttack : release);
                 const float amount = s.envelope > threshold ?
                     std::pow(threshold / s.envelope, invRatio) : 1.f;
+                const float grNorm = std::clamp(1.f - amount, 0.f, 1.f);
+                s.gr[0] = std::max(grNorm, s.gr[0] * peakDecay);
+                s.gr[1] = s.gr[2] = 0.f;
                 out = in * (amount * db(e.gain));
             }
             break;
         }
         case FxKind::EQ: {
-            const float a = std::clamp(2.f*pi*e.frequency*dt,.0001f,.8f);
-            const float b = std::clamp(2.f*pi*e.frequency2*dt,.0001f,.8f);
-            s.low.l += a*(in.l-s.low.l); s.low.r += a*(in.r-s.low.r);
-            s.high.l += b*(in.l-s.high.l); s.high.r += b*(in.r-s.high.r);
-            const float l = db(e.gain) - 1.f, h = db(e.gain2) - 1.f;
-            out = {in.l + l*s.low.l + h*(in.l-s.high.l),in.r + l*s.low.r + h*(in.r-s.high.r)};
-            if (e.variant % 3 == 1) { out.l -= .65f*s.low.l; out.r -= .65f*s.low.r; }
-            if (e.variant / 3 == 1) { out.l -= .65f*(in.l-s.high.l); out.r -= .65f*(in.r-s.high.r); }
+            // True 2-band RBJ Biquad EQ (Band 1: LowShelf/HighPass/Peak, Band 2: HighShelf/LowPass/Peak)
+            const int loMode = ((e.variant % 3) + 3) % 3;
+            const int hiMode = (((e.variant / 3) % 3) + 3) % 3;
+            const float q = 0.65f + 5.0f * unit(e.resonance) * unit(e.resonance);
+            auto runBq = [](Stereo x, const BiquadCoeffs& c, BiquadState& st) -> Stereo {
+                const float yl = c.b0 * x.l + st.z1[0];
+                st.z1[0] = c.b1 * x.l - c.a1 * yl + st.z2[0];
+                st.z2[0] = c.b2 * x.l - c.a2 * yl;
+                const float yr = c.b0 * x.r + st.z1[1];
+                st.z1[1] = c.b1 * x.r - c.a1 * yr + st.z2[1];
+                st.z2[1] = c.b2 * x.r - c.a2 * yr;
+                return {yl, yr};
+            };
+            Stereo y = in;
+            if (loMode == 1 || std::abs(e.gain) > 0.05f) {
+                const int bqType = loMode == 1 ? 3 : loMode == 2 ? 2 : 0;
+                y = runBq(y, makeBiquad(bqType, e.frequency, e.gain, loMode == 0 ? 0.75f : q, sr), s.eqLo);
+            }
+            if (hiMode == 1 || std::abs(e.gain2) > 0.05f) {
+                const int bqType = hiMode == 1 ? 4 : hiMode == 2 ? 2 : 1;
+                y = runBq(y, makeBiquad(bqType, e.frequency2, e.gain2, hiMode == 0 ? 0.75f : q, sr), s.eqHi);
+            }
+            out = y;
             break;
         }
         case FxKind::Filter: {
@@ -851,22 +1121,36 @@ Stereo Engine::tick(const Parameters& params, float tempo)
 
     const bool update = control == 0;
     if (++control == 16) control = 0;
+
+    // Advance global free-running LFO phase accumulators smoothly (no phase jump on rate/tempo change!)
+    for (int l = 0; l < 10; ++l) {
+        const auto& lfo = p->lfos[l];
+        if (!lfo.free) continue;
+        float inc = lfo.rate * (lfo.synced ? tempo / 60.f : 1.f) * dt;
+        // Apply newest voice's LfoRate modulation if active
+        for (const auto& m : p->mods) {
+            if (m.target == ModTarget::LfoRate && m.index == l) {
+                inc *= std::exp2(std::clamp(sourceValue(liveSources, m), -1.f, 1.f) * 5.f);
+            }
+        }
+        freeLfoPhase[l] = wrap(freeLfoPhase[l] + inc);
+    }
+
     Stereo sum{}, direct{};
     const Voice* newest{};
     int activeCount = 0;
-    const int limit = std::clamp(p->polyphony, 1, static_cast<int>(voices.size()));
-    for (int i = 0; i < limit; ++i) {
-        auto& v = voices[i];
+    const float glideAlpha = p->glide > .0001f ? (1.f - std::exp(-dt * 4.5f / p->glide)) : 1.f;
+    for (auto& v : voices) {
         if (v.key < 0) continue;
         v.noteFloat = p->glide > .0001f ?
-            mix(v.noteFloat,static_cast<float>(v.key),std::min(1.f,dt*4.f/p->glide)) : static_cast<float>(v.key);
+            mix(v.noteFloat, static_cast<float>(v.key), glideAlpha) : static_cast<float>(v.key);
         for (int e = 0; e < 4; ++e) v.envelope[e].step(v.env[e],dt);
-        if (v.envelope[0].stage == EnvelopeState::Idle) { v.key = -1; continue; }
+        if (v.envelope[0].stage == EnvelopeState::Idle) { v.key = -1; v.lastOut = {}; continue; }
         ++activeCount;
         if (update) updateVoice(v,params,tempo);
         if (!newest || newest->age < v.age) newest = &v;
         for (int l = 0; l < 10; ++l) {
-            if (v.seconds < p->lfos[l].delay) continue;
+            if (p->lfos[l].free || v.seconds < p->lfos[l].delay) continue;
             const float next = v.lfoPhase[l] + v.lfoIncrement[l];
             v.lfoPhase[l] = p->lfos[l].oneShot ? unit(next) : wrap(next);
         }
@@ -876,7 +1160,7 @@ Stereo Engine::tick(const Parameters& params, float tempo)
         std::array<Stereo,5> raw{};
         for (int o = 0; o < 5; ++o) {
             const auto& src = p->osc[o];
-            const bool needed = src.enabled || ((modSourcesMask & (1u << o)) != 0 && src.table != nullptr);
+            const bool needed = src.enabled || ((modSourcesMask & (1u << o)) != 0 && oscHasSignal(src));
             if (!needed) continue;
             raw[o] = oscSample(v,o);
             if (!src.enabled) continue;
@@ -890,43 +1174,72 @@ Stereo Engine::tick(const Parameters& params, float tempo)
             dry += sig*(1.f-unit(f1+f2));
         }
         for (int j = 0; j < 5; ++j) v.osc[j].previous = raw[j];
-        for (int j = 0; j < 2; ++j)
-            if (v.modelFilter[j].enabled) dry += v.filter[j].run(filtered[j],v.modelFilter[j],v.coef[j],sr);
+        if (p->serialFilters && v.modelFilter[0].enabled && v.modelFilter[1].enabled) {
+            const Stereo f1Out = v.filter[0].run(filtered[0], v.modelFilter[0], v.coef[0], sr);
+            dry += v.filter[1].run({f1Out.l + filtered[1].l, f1Out.r + filtered[1].r},
+                                   v.modelFilter[1], v.coef[1], sr);
+        } else {
+            for (int j = 0; j < 2; ++j)
+                if (v.modelFilter[j].enabled) dry += v.filter[j].run(filtered[j],v.modelFilter[j],v.coef[j],sr);
+        }
         const float amp = v.envelope[0].value * std::clamp(v.amp,0.f,2.f) * mix(.7f,1.f,v.velocity);
-        sum += dry * amp;
-        direct += byPass * amp;
+        const Stereo vDry = dry * amp;
+        const Stereo vDir = byPass * amp;
+        v.lastOut = {vDry.l + vDir.l, vDry.r + vDir.r};
+        sum += vDry;
+        direct += vDir;
         v.seconds += dt;
     }
 
+    // Smooth voice-steal anti-click tail
+    sum += antiClick;
+    antiClick = antiClick * stealDecay;
+
     liveVoices = activeCount;
     if (newest) {
-        for (int i = 0; i < 4; ++i) {
-            liveEnv[i] = newest->envelope[i].value;
-            liveLfo[i] = newest->lfoPhase[i];
+        liveSources = newest->sources;
+        for (int i = 0; i < 4; ++i) liveEnv[i] = newest->envelope[i].value;
+        for (int i = 0; i < 8; ++i) {
+            const auto& lfo = p->lfos[i];
+            liveLfo[i] = lfo.free ? wrap(freeLfoPhase[i] + lfo.phase)
+                       : lfo.oneShot ? unit(newest->lfoPhase[i])
+                       : wrap(newest->lfoPhase[i]);
         }
     } else {
-        for (int i = 0; i < 4; ++i) {
-            liveEnv[i] *= 0.92f;
+        for (int i = 0; i < 4; ++i) liveEnv[i] *= peakDecay;
+        liveSources[1] = params[ModWheel];
+        for (int i = 0; i < 4; ++i) liveSources[2+i] = liveEnv[i];
+        for (int i = 0; i < 10; ++i) {
+            const auto& lfo = p->lfos[i];
+            if (lfo.free) {
+                const float ph = wrap(freeLfoPhase[i] + lfo.phase);
+                if (i < 8) liveLfo[i] = ph;
+                liveSources[6+i] = evalLfoCurve(lfo, ph);
+            } else {
+                liveSources[6+i] = 0.f;
+            }
         }
+        for (int i = 0; i < 8; ++i) liveSources[25+i] = params[Macro1+i];
+        liveSources[18] = params[Pressure];
+        liveSources[33] = params[PitchBend];
+        liveSources[38] = 1.f;
     }
 
     const auto fxCount = std::min(p->effects.size(), fxModel.size());
     if (update) {
         std::copy_n(p->effects.begin(), fxCount, fxModel.begin());
-        std::array<float,39> defaultSources{};
-        defaultSources[1] = params[ModWheel];
-        for (int i = 0; i < 8; ++i) defaultSources[25+i] = params[Macro1+i];
-        defaultSources[38] = 1.f;
         for (const auto& m : p->mods) {
             if (m.target < ModTarget::FxWet || m.index < 0 || static_cast<size_t>(m.index) >= fxCount) continue;
             auto& e = fxModel[m.index];
-            const float a = sourceValue(newest ? newest->sources : defaultSources,m);
+            const float a = sourceValue(liveSources, m);
             switch (m.target) {
                 case ModTarget::FxWet: e.wet += a; break;
                 case ModTarget::FxDrive: e.drive += a; break;
                 case ModTarget::FxRate: e.rate = e.kind == FxKind::Shift ? e.rate+500.f*a : e.rate*std::exp2(5.f*a); break;
                 case ModTarget::FxFrequency:
-                    e.frequency = e.kind == FxKind::EQ ? e.frequency*std::exp2(8.f*a) : e.frequency+a;
+                    if (e.kind == FxKind::EQ) e.frequency *= std::exp2(8.f*a);
+                    else if (e.kind == FxKind::Compressor) e.frequency += 36.f*a;
+                    else e.frequency += a;
                     break;
                 case ModTarget::FxResonance: e.resonance += a; break;
                 case ModTarget::FxTime: e.time += .5f*a; e.timeR += .5f*a; break;

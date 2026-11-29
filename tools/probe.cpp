@@ -93,6 +93,66 @@ int main(int argc, char** argv)
         if (peak < .001f) throw std::runtime_error("silent factory render: " + roundtrip->name);
         ++factoryPassed;
     }
+
+    // 0.3.0 DSP & Serialization regression tests
+    {
+        auto check = [](bool ok, const char* msg) { if (!ok) throw std::runtime_error(msg); };
+        // 1. Custom wavetable .elxp lossless roundtrip (compressed PCM16 + zlib + base64)
+        std::vector<float> customWave(2 * cycleSize);
+        for (int i = 0; i < 2 * cycleSize; ++i)
+            customWave[i] = std::sin(2.f * pi * static_cast<float>(i % cycleSize) / cycleSize * (i < cycleSize ? 1.f : 3.f));
+        auto customPatch = initPatch();
+        customPatch->osc[0].builtinTableIndex = -1;
+        customPatch->osc[0].table = makeTable(customWave);
+        customPatch->osc[0].label = "CustomTest";
+        customPatch->serialFilters = true;
+        customPatch->glideAlways = true;
+        auto rtCustom = parseElxp(serializeElxp(*customPatch, true));
+        check(rtCustom->osc[0].table != nullptr && rtCustom->osc[0].table->frames == 2, "custom table roundtrip frames");
+        check(rtCustom->serialFilters && rtCustom->glideAlways, "patch flags roundtrip");
+        float maxErr = 0.f;
+        for (int i = 0; i < 2 * cycleSize; ++i)
+            maxErr = std::max(maxErr, std::abs(rtCustom->osc[0].table->bands[0][i] - customPatch->osc[0].table->bands[0][i]));
+        check(maxErr < 0.002f, "custom table roundtrip precision");
+
+        // 2. Polyphony reduction releases voices cleanly (no frozen ghost voices!)
+        auto polyPatch = initPatch();
+        polyPatch->polyphony = 4;
+        polyPatch->env[0].release = 0.02f;
+        engine->reset(polyPatch.get());
+        Parameters vals;
+        for (unsigned i = 0; i < ParamCount; ++i) vals[i] = paramSpec[i].initial;
+        engine->noteOn(48, 1, 0, .8f);
+        engine->noteOn(52, 2, 0, .8f);
+        engine->noteOn(55, 3, 0, .8f);
+        engine->noteOn(60, 4, 0, .8f);
+        for (int i = 0; i < 256; ++i) engine->tick(vals, 120);
+        check(engine->activeVoiceCount() == 4, "4 voices active");
+        auto monoPatch = std::make_shared<Patch>(*polyPatch);
+        monoPatch->polyphony = 1;
+        engine->updatePatch(monoPatch.get());
+        for (int i = 0; i < 4000; ++i) engine->tick(vals, 120);
+        check(engine->activeVoiceCount() == 1, "shrunk polyphony released extra voices");
+
+        // 3. Ladder 24, Formant, Biquad EQ (high-cut/low-cut -24dB), Hadamard FDN Reverb stability
+        auto fxPatch = initPatch();
+        fxPatch->filters[0] = {true, FilterMode::Ladder, 2, 0.4f, 0.92f, 0.6f, 1.f, 0.3f};
+        fxPatch->filters[1] = {true, FilterMode::Formant, 1, 0.5f, 0.8f, 0.2f, 1.f, 0.f};
+        fxPatch->serialFilters = true;
+        Effect eq; eq.kind = FxKind::EQ; eq.variant = 1 + 3 * 1; eq.frequency = 120.f; eq.gain = -24.f; eq.frequency2 = 6000.f; eq.gain2 = -24.f;
+        Effect rev; rev.kind = FxKind::Reverb; rev.time = 6.f; rev.preDelay = 0.04f; rev.damp = 0.4f; rev.wet = 0.5f;
+        fxPatch->effects = {eq, rev};
+        engine->reset(fxPatch.get());
+        engine->noteOn(48, 1, 0, .9f);
+        float fxPeak = 0.f;
+        for (int i = 0; i < 16000; ++i) {
+            const auto fr = engine->tick(vals, 120);
+            check(std::isfinite(fr.l) && std::isfinite(fr.r), "ladder/formant/biquad/fdn finite");
+            fxPeak = std::max({fxPeak, std::abs(fr.l), std::abs(fr.r)});
+        }
+        check(fxPeak > 0.01f && fxPeak <= 1.05f, "ladder/formant/biquad/fdn signal range");
+        std::cout << "DSP & 0.3.0 regression suite: 3/3 passed.\n";
+    }
     std::cout << "Factory bank (.elxp roundtrip + audio): " << factoryPassed << "/" << factoryPresetCount() << " passed.\n";
     std::cout << passed << " external presets passed, " << failed << " failed.\n";
     return failed ? 1 : 0;

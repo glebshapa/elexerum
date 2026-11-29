@@ -1,5 +1,7 @@
 #import <Foundation/Foundation.h>
 #include "Model.hpp"
+#include <zlib.h>
+#include <cstring>
 #include <fstream>
 #include <stdexcept>
 
@@ -46,7 +48,7 @@ Filter filterFromDict(NSDictionary* d) {
     Filter f;
     if (![d isKindOfClass:[NSDictionary class]]) return f;
     f.enabled = flag(d, @"enabled", false);
-    f.mode = static_cast<FilterMode>(std::clamp(integer(d, @"mode", 0), 0, 5));
+    f.mode = static_cast<FilterMode>(std::clamp(integer(d, @"mode", 0), 0, 7));
     f.stages = std::clamp(integer(d, @"stages", 1), 1, 2);
     f.cut = unit(num(d, @"cut", 0.65f));
     f.resonance = unit(num(d, @"resonance", 0.1f));
@@ -56,9 +58,47 @@ Filter filterFromDict(NSDictionary* d) {
     return f;
 }
 
+NSString* encodeCustomTable(const Table& table) {
+    if (table.frames <= 0 || table.frames > 256) return nil;
+    const auto& raw = table.bands[0];
+    const size_t expected = static_cast<size_t>(table.frames) * cycleSize;
+    if (raw.size() < expected) return nil;
+    // Quantize to signed 16-bit normalized [-4..+4] -> compact & high precision (~90dB SNR), then zlib compress
+    std::vector<std::int16_t> pcm(expected);
+    for (size_t i = 0; i < expected; ++i) {
+        const float clamped = std::clamp(raw[i], -4.f, 4.f) * 0.25f;
+        pcm[i] = static_cast<std::int16_t>(std::lround(clamped * 32767.f));
+    }
+    const uLongf srcBytes = static_cast<uLongf>(pcm.size() * sizeof(std::int16_t));
+    uLongf dstBytes = compressBound(srcBytes);
+    std::vector<std::uint8_t> compressed(dstBytes);
+    if (compress2(compressed.data(), &dstBytes,
+                  reinterpret_cast<const Bytef*>(pcm.data()), srcBytes, 6) != Z_OK)
+        return nil;
+    NSData* data = [NSData dataWithBytes:compressed.data() length:dstBytes];
+    return [data base64EncodedStringWithOptions:0];
+}
+
+std::shared_ptr<const Table> decodeCustomTable(NSString* b64, int frames) {
+    if (![b64 isKindOfClass:[NSString class]] || b64.length == 0 || frames <= 0 || frames > 256) return {};
+    NSData* compressed = [[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
+    if (!compressed || compressed.length == 0) return {};
+    const size_t expected = static_cast<size_t>(frames) * cycleSize;
+    uLongf dstBytes = static_cast<uLongf>(expected * sizeof(std::int16_t));
+    std::vector<std::int16_t> pcm(expected);
+    if (uncompress(reinterpret_cast<Bytef*>(pcm.data()), &dstBytes,
+                   static_cast<const Bytef*>(compressed.bytes), static_cast<uLong>(compressed.length)) != Z_OK ||
+        dstBytes != expected * sizeof(std::int16_t))
+        return {};
+    std::vector<float> samples(expected);
+    constexpr float scale = 4.f / 32767.f;
+    for (size_t i = 0; i < expected; ++i) samples[i] = static_cast<float>(pcm[i]) * scale;
+    return makeTable(std::move(samples));
+}
+
 } // namespace
 
-std::vector<std::uint8_t> serializeElxp(const Patch& p)
+std::vector<std::uint8_t> serializeElxp(const Patch& p, bool embedCustomTables)
 {
     @autoreleasepool {
         NSMutableArray* oscs = [NSMutableArray arrayWithCapacity:5];
@@ -75,7 +115,7 @@ std::vector<std::uint8_t> serializeElxp(const Patch& p)
             NSString* wtId = o.builtinTableIndex >= 0 && o.builtinTableIndex < builtinTableCount
                 ? [NSString stringWithUTF8String:builtinTableInfo(o.builtinTableIndex).id]
                 : @"";
-            [oscs addObject:@{
+            NSMutableDictionary* oscDict = [NSMutableDictionary dictionaryWithDictionary:@{
                 @"enabled": @(o.enabled),
                 @"tracking": @(o.tracking),
                 @"loop": @(o.loop),
@@ -95,6 +135,14 @@ std::vector<std::uint8_t> serializeElxp(const Patch& p)
                 @"filter1": @(o.filter1),
                 @"filter2": @(o.filter2),
                 @"direct": @(o.direct),
+                @"start": @(o.start),
+                @"loopStart": @(o.loopStart),
+                @"loopEnd": @(o.loopEnd),
+                @"scan": @(o.scan),
+                @"density": @(o.density),
+                @"grainLength": @(o.grainLength),
+                @"grainJitter": @(o.grainJitter),
+                @"grainPan": @(o.grainPan),
                 @"unison": @(o.unison),
                 @"root": @(o.root),
                 @"stack": @(o.stack),
@@ -102,6 +150,13 @@ std::vector<std::uint8_t> serializeElxp(const Patch& p)
                 @"label": ns(o.label),
                 @"warps": warps,
             }];
+            if (embedCustomTables && i < 3 && o.builtinTableIndex < 0 && o.table && o.table->frames > 0) {
+                if (NSString* encoded = encodeCustomTable(*o.table)) {
+                    oscDict[@"customTableFrames"] = @(o.table->frames);
+                    oscDict[@"customTableData"] = encoded;
+                }
+            }
+            [oscs addObject:oscDict];
         }
 
         NSMutableArray* envs = [NSMutableArray arrayWithCapacity:4];
@@ -125,11 +180,10 @@ std::vector<std::uint8_t> serializeElxp(const Patch& p)
         NSMutableArray* lfos = [NSMutableArray arrayWithCapacity:10];
         for (int i = 0; i < 10; ++i) {
             const auto& l = p.lfos[i];
-            // Store 64 control samples (interpolated cleanly back to 256 on load)
-            NSMutableArray* curve = [NSMutableArray arrayWithCapacity:64];
-            for (int k = 0; k < 64; ++k) {
-                const size_t idx = static_cast<size_t>(k) * (l.curve.size() - 1) / 63;
-                [curve addObject:@(std::round(l.curve[idx] * 10000.f) / 10000.f)];
+            // Store full 256 samples for lossless sharp step sequences
+            NSMutableArray* curve = [NSMutableArray arrayWithCapacity:l.curve.size()];
+            for (size_t k = 0; k < l.curve.size(); ++k) {
+                [curve addObject:@(std::round(l.curve[k] * 10000.f) / 10000.f)];
             }
             [lfos addObject:@{
                 @"synced": @(l.synced),
@@ -182,6 +236,8 @@ std::vector<std::uint8_t> serializeElxp(const Patch& p)
                 @"frequency2": @(fx.frequency2),
                 @"gain2": @(fx.gain2),
                 @"width": @(fx.width),
+                @"damp": @(fx.damp),
+                @"preDelay": @(fx.preDelay),
                 @"sync": @(fx.sync),
                 @"filter": filterToDict(fx.filter),
             }];
@@ -189,7 +245,7 @@ std::vector<std::uint8_t> serializeElxp(const Patch& p)
 
         NSDictionary* root = @{
             @"format": @"ElexerumPreset",
-            @"version": @1,
+            @"version": @2,
             @"name": ns(p.name),
             @"author": ns(p.author),
             @"category": ns(p.category),
@@ -197,6 +253,8 @@ std::vector<std::uint8_t> serializeElxp(const Patch& p)
             @"tuning": @(p.tuning),
             @"polyphony": @(p.polyphony),
             @"legato": @(p.legato),
+            @"serialFilters": @(p.serialFilters),
+            @"glideAlways": @(p.glideAlways),
             @"glide": @(p.glide),
             @"bendUp": @(p.bendUp),
             @"bendDown": @(p.bendDown),
@@ -245,6 +303,8 @@ std::shared_ptr<Patch> parseElxp(std::span<const std::uint8_t> bytes,
         p->tuning = std::clamp(num(root, @"tuning", 0.f), -64.f, 64.f);
         p->polyphony = std::clamp(integer(root, @"polyphony", 16), 1, 32);
         p->legato = flag(root, @"legato", false);
+        p->serialFilters = flag(root, @"serialFilters", false);
+        p->glideAlways = flag(root, @"glideAlways", false);
         p->glide = std::clamp(num(root, @"glide", 0.f), 0.f, 3.f);
         p->bendUp = std::clamp(num(root, @"bendUp", 2.f), 0.f, 48.f);
         p->bendDown = std::clamp(num(root, @"bendDown", 2.f), 0.f, 48.f);
@@ -274,6 +334,14 @@ std::shared_ptr<Patch> parseElxp(std::span<const std::uint8_t> bytes,
                 o.filter1 = unit(num(d, @"filter1", 1.f));
                 o.filter2 = unit(num(d, @"filter2", 0.f));
                 o.direct = unit(num(d, @"direct", 0.f));
+                o.start = unit(num(d, @"start", o.start));
+                o.loopStart = unit(num(d, @"loopStart", o.loopStart));
+                o.loopEnd = unit(num(d, @"loopEnd", o.loopEnd));
+                o.scan = std::clamp(num(d, @"scan", o.scan), -4.f, 4.f);
+                o.density = std::clamp(num(d, @"density", o.density), 0.2f, 32.f);
+                o.grainLength = std::clamp(num(d, @"grainLength", o.grainLength), 0.02f, 1.8f);
+                o.grainJitter = unit(num(d, @"grainJitter", o.grainJitter));
+                o.grainPan = unit(num(d, @"grainPan", o.grainPan));
                 o.unison = std::clamp(integer(d, @"unison", 1), 1, 16);
                 o.root = std::clamp(integer(d, @"root", 60), 0, 127);
                 o.stack = std::clamp(integer(d, @"stack", 0), -24, 24);
@@ -286,7 +354,12 @@ std::shared_ptr<Patch> parseElxp(std::span<const std::uint8_t> bytes,
                         o.builtinTableIndex = wtIdx;
                         o.table = builtinTable(wtIdx);
                         if (o.label.empty()) o.label = builtinTableInfo(wtIdx).name;
-                    } else if (!o.table && o.kind == OscKind::Table) {
+                    } else if (d[@"customTableData"] && d[@"customTableFrames"]) {
+                        if (auto custom = decodeCustomTable(d[@"customTableData"], integer(d, @"customTableFrames", 0))) {
+                            o.builtinTableIndex = -1;
+                            o.table = std::move(custom);
+                        }
+                    } else if (!o.table && o.kind == OscKind::Table && (!assetFallback || o.enabled)) {
                         o.builtinTableIndex = 1;
                         o.table = builtinTable(1);
                     }
@@ -413,6 +486,8 @@ std::shared_ptr<Patch> parseElxp(std::span<const std::uint8_t> bytes,
                 fx.frequency2 = num(d, @"frequency2", 5000.f);
                 fx.gain2 = std::clamp(num(d, @"gain2", 0.f), -36.f, 36.f);
                 fx.width = std::clamp(num(d, @"width", 1.f), 0.f, 2.f);
+                fx.damp = unit(num(d, @"damp", 0.2f));
+                fx.preDelay = std::clamp(num(d, @"preDelay", 0.f), 0.f, 0.25f);
                 fx.sync = flag(d, @"sync", false);
                 fx.filter = filterFromDict(d[@"filter"]);
                 p->effects.push_back(fx);

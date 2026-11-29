@@ -208,7 +208,7 @@ void Plugin::updateLive(std::shared_ptr<const Patch> p)
         std::lock_guard lock(patchMutex);
         stale = std::move(retired);
         published = std::move(p);
-        pendingReset = false;
+        // Preserve pendingReset if a prior load() has not yet been consumed by the audio thread
     }
     if (handler) {
         IComponentHandler2* h2{};
@@ -304,7 +304,7 @@ tresult Plugin::setState(IBStream* stream)
         std::vector<std::uint8_t> overlay;
         if (v2) {
             std::uint32_t overlaySize{};
-            if (!stateNumber(stream,overlaySize,true) || overlaySize > 4 * 1024 * 1024) return kResultFalse;
+            if (!stateNumber(stream,overlaySize,true) || overlaySize > 16 * 1024 * 1024) return kResultFalse;
             overlay.resize(overlaySize);
             if (!transfer(stream,overlay.data(),overlaySize,true)) return kResultFalse;
         }
@@ -375,7 +375,7 @@ void Plugin::event(const Event& event)
     if (event.busIndex != 0) return;
     if (event.type == Event::kNoteOnEvent) {
         auto& n = event.noteOn;
-        engine.noteOn(n.pitch,n.noteId,n.channel,n.velocity);
+        engine.noteOn(n.pitch,n.noteId,n.channel,n.velocity,n.tuning);
     } else if (event.type == Event::kNoteOffEvent) {
         auto& n = event.noteOff;
         engine.noteOff(n.pitch,n.noteId,n.channel,n.velocity);
@@ -458,19 +458,22 @@ tresult Plugin::render(ProcessData& data, Sample** outs, int channels)
             if (outs[1]) outs[1][i] = static_cast<Sample>(sample.r);
             if (sample.r != 0.f) flags &= ~uint64(2);
         }
-        if ((++scopeDecim & 1u) == 0u) {
-            scopeRing[sw % scopeSize] = 0.5f * (sample.l + sample.r);
-            ++sw;
-        }
+        scopeRing[sw % scopeSize] = 0.5f * (sample.l + sample.r);
+        ++sw;
     }
     scopeWrite.store(sw, std::memory_order_release);
     data.outputs[0].silenceFlags = flags;
     peak.store(engine.level(),std::memory_order_relaxed);
     voicesCount.store(engine.activeVoiceCount(), std::memory_order_relaxed);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 4; ++i)
         envLevel[i].store(engine.envTelemetry(i), std::memory_order_relaxed);
+    for (int i = 0; i < 8; ++i)
         lfoPos[i].store(engine.lfoTelemetry(i), std::memory_order_relaxed);
-    }
+    for (int i = 0; i < 39; ++i)
+        modSrc[i].store(engine.sourceTelemetry(i), std::memory_order_relaxed);
+    for (int s = 0; s < 24; ++s)
+        for (int b = 0; b < 3; ++b)
+            fxGr[s][b].store(engine.fxGrTelemetry(s, b), std::memory_order_relaxed);
     return kResultOk;
 }
 

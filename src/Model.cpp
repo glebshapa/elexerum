@@ -93,18 +93,24 @@ std::shared_ptr<const Table> basicTable(int shape)
 
 namespace {
 constexpr std::array<BuiltinTableInfo, builtinTableCount> kBuiltinTables{{
-    {"basic_shapes",    "Basic Shapes"},
-    {"analog_saw",      "Analog Saw"},
-    {"pwm_pulse",       "PWM Pulse"},
-    {"fm_bell",         "FM Bell"},
-    {"neuro_growl",     "Neuro Growl"},
-    {"formant_choir",   "Formant Choir"},
-    {"acid_303",        "Acid 303"},
-    {"metallic_ring",   "Metallic Ring"},
-    {"organ_drawbars",  "Organ Drawbars"},
-    {"reese_stack",     "Reese Stack"},
-    {"glass_harmonics", "Glass Harmonics"},
-    {"digital_grit",    "Digital Grit"},
+    {"basic_shapes",     "Basic Shapes",     "Classic"},
+    {"analog_saw",       "Analog Saw",       "Classic"},
+    {"pwm_pulse",        "PWM Pulse",        "Classic"},
+    {"fm_bell",          "FM Bell",          "FM & Bells"},
+    {"neuro_growl",      "Neuro Growl",      "Bass & Growl"},
+    {"formant_choir",    "Formant Choir",    "Vocal & Pad"},
+    {"acid_303",         "Acid 303",         "Bass & Growl"},
+    {"metallic_ring",    "Metallic Ring",    "FM & Bells"},
+    {"organ_drawbars",   "Organ Drawbars",   "Keys & Organ"},
+    {"reese_stack",      "Reese Stack",      "Bass & Growl"},
+    {"glass_harmonics",  "Glass Harmonics",  "Vocal & Pad"},
+    {"digital_grit",     "Digital Grit",     "Digital"},
+    {"supersaw_cluster", "Supersaw Cluster", "Classic"},
+    {"vocal_monster",    "Vocal Monster",    "Bass & Growl"},
+    {"spectral_chords",  "Spectral Chords",  "Vocal & Pad"},
+    {"brass_ensemble",   "Brass Ensemble",   "Keys & Organ"},
+    {"sync_lead",        "Sync Lead",        "Classic"},
+    {"sub_harmonics",    "Sub Harmonics",    "Bass & Growl"},
 }};
 
 void normalizeFrame(float* frame)
@@ -283,7 +289,6 @@ std::shared_ptr<const Table> buildBuiltinTable(int index)
                 }
             });
         case 11: // Digital Grit (32 frames: progressive wavefolding + quantization)
-        default:
             return synthFrames(32, [](int, float m, float* dst) {
                 const float steps = mix(64.f, 5.f, m);
                 const float fold = 1.f + 5.5f * m;
@@ -292,6 +297,94 @@ std::shared_ptr<const Table> buildBuiltinTable(int index)
                     const float raw = std::sin(2.f * pi * p) + 0.45f * (2.f * wrap(p + 0.5f) - 1.f);
                     const float folded = std::sin(raw * fold);
                     dst[i] = std::round(folded * steps) / steps;
+                }
+            });
+        case 12: // Supersaw Cluster (32 frames: phase-shifted JP-8000 saw swarm -> hyper bright stack)
+            return synthFrames(32, [](int, float m, float* dst) {
+                constexpr float offsets[7]{0.f, 0.13f, -0.17f, 0.31f, -0.37f, 0.53f, -0.61f};
+                constexpr float amps[7]{1.0f, 0.72f, 0.72f, 0.55f, 0.55f, 0.42f, 0.42f};
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float p = static_cast<float>(i) / cycleSize;
+                    float y = 0.f;
+                    for (int k = 0; k < 7; ++k) {
+                        const float mult = (k >= 5 && m > 0.5f) ? 2.f : 1.f;
+                        const float ph = wrap(p * mult + offsets[k] * (0.15f + 1.8f * m));
+                        y += amps[k] * (2.f * wrap(ph + 0.5f) - 1.f);
+                    }
+                    dst[i] = std::tanh(y * (0.55f + 0.45f * m));
+                }
+            });
+        case 13: // Vocal Monster (32 frames: aggressive dubstep/riddim talking formant + sub fundamental)
+            return synthFrames(32, [](int, float m, float* dst) {
+                const float f1 = 2.5f + 8.5f * std::sin(pi * m);
+                const float f2 = 7.f + 22.f * m;
+                const float f3 = 18.f + 16.f * (1.f - m);
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float ph = 2.f * pi * static_cast<float>(i) / cycleSize;
+                    float y = 0.75f * std::sin(ph) + 0.25f * std::sin(2.f * ph);
+                    for (int h = 3; h <= 42; ++h) {
+                        const float g1 = std::exp(-0.30f * (h - f1) * (h - f1));
+                        const float g2 = std::exp(-0.18f * (h - f2) * (h - f2));
+                        const float g3 = std::exp(-0.14f * (h - f3) * (h - f3));
+                        const float env = 0.9f * g1 + 0.85f * g2 + 0.45f * g3;
+                        y += env * std::sin(ph * h + 1.4f * m * std::sin(2.f * ph));
+                    }
+                    dst[i] = std::tanh(y * (1.3f + 1.8f * m));
+                }
+            });
+        case 14: // Spectral Chords (32 frames: morphing minor 7 -> sus4 -> major 9 harmonic partials)
+            return synthFrames(32, [](int, float m, float* dst) {
+                // Integer harmonic ratios approximating lush voicings (root, oct, 5th, min3/maj3, 7th, 9th)
+                constexpr int partials[10]{1, 2, 3, 4, 5, 6, 7, 9, 10, 12};
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float ph = 2.f * pi * static_cast<float>(i) / cycleSize;
+                    float y = 0.9f * std::sin(ph);
+                    for (int k = 1; k < 10; ++k) {
+                        const float center = static_cast<float>(k) / 9.f;
+                        const float bell = std::exp(-5.5f * (m - center) * (m - center));
+                        const float base = k <= 3 ? 0.35f : 0.12f * m;
+                        y += (base + 0.65f * bell) / std::sqrt(static_cast<float>(partials[k])) *
+                             std::sin(ph * partials[k] + m * pi * 0.35f * k);
+                    }
+                    dst[i] = y;
+                }
+            });
+        case 15: // Brass Ensemble (16 frames: mellow horn -> bright triumphant brass blare)
+            return synthFrames(16, [](int, float m, float* dst) {
+                const int maxH = 5 + static_cast<int>(m * 35.f);
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float ph = 2.f * pi * static_cast<float>(i) / cycleSize;
+                    float y = 0.f;
+                    for (int h = 1; h <= maxH; ++h) {
+                        const float slope = std::pow(static_cast<float>(h), -(1.45f - 0.65f * m));
+                        const float oddBoost = (h % 2 == 1) ? 1.15f : 0.85f;
+                        const float bell = 1.f + 0.8f * m * std::exp(-0.08f * (h - 7.f) * (h - 7.f));
+                        y += slope * oddBoost * bell * std::sin(ph * h + 0.12f * h);
+                    }
+                    dst[i] = std::tanh(y * (1.1f + 0.9f * m));
+                }
+            });
+        case 16: // Sync Lead (32 frames: classic swept hard-sync oscillator baked band-limited)
+            return synthFrames(32, [](int, float m, float* dst) {
+                const float ratio = 1.f + 7.f * m;
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float p = static_cast<float>(i) / cycleSize;
+                    const float win = std::sin(pi * p);
+                    const float sp = wrap(p * ratio);
+                    const float saw = 2.f * sp - 1.f;
+                    dst[i] = mix(saw, saw * (0.35f + 0.65f * win), 0.45f);
+                }
+            });
+        case 17: // Sub Harmonics (16 frames: pure sub -> warm tape 2nd/3rd harmonics -> gritty neuro sub)
+        default:
+            return synthFrames(16, [](int, float m, float* dst) {
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float ph = 2.f * pi * static_cast<float>(i) / cycleSize;
+                    const float y = std::sin(ph)
+                                  + 0.42f * m * std::sin(2.f * ph + 0.3f)
+                                  + 0.35f * m * m * std::sin(3.f * ph)
+                                  + 0.18f * m * m * std::sin(5.f * ph);
+                    dst[i] = std::tanh(y * (1.f + 1.6f * m));
                 }
             });
     }

@@ -1,15 +1,11 @@
 #!/bin/bash
 set -euo pipefail
-if [[ "$#" -eq 0 ]]; then
-    printf 'Usage: %s preset-file-or-directory [...]\n' "$0" >&2
-    exit 2
-fi
 root="$(cd "$(dirname "$0")" && pwd)"
 output="${ELEXERUM_BUILD_DIR:-$root/build}"
 deps="${ELEXERUM_DEPS_DIR:-$root/deps}"
 arch="$(uname -m)"
 target="$output/$arch"
-if [[ ! -f "$target/Import.o" ]]; then
+if [[ ! -f "$target/Import.o" || "$root/src/Engine.cpp" -nt "$target/Engine.o" || "$root/src/Model.cpp" -nt "$target/Model.o" ]]; then
     ELEXERUM_ARCHS="$arch" "$root/build.sh"
 fi
 objs=()

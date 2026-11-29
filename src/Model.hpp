@@ -39,11 +39,13 @@ std::shared_ptr<const Table> basicTable(int shape = 0);
 struct BuiltinTableInfo {
     const char* id;
     const char* name;
+    const char* category;
 };
-inline constexpr int builtinTableCount = 12;
+inline constexpr int builtinTableCount = 18;
 const BuiltinTableInfo& builtinTableInfo(int index);
 int findBuiltinTable(std::string_view idOrName);
 std::shared_ptr<const Table> builtinTable(int index);
+std::shared_ptr<const Table> loadWavetableFile(const std::filesystem::path& path);
 
 enum class OscKind { Table, Sample, Granular, Multisample, Noise };
 enum class Warp { Off, Sync, BendUp, BendDown, BendBoth, Pulse, Asym, Mirror, Quantize,
@@ -80,7 +82,7 @@ struct Envelope {
     float attack{.005f}, hold{}, decay{2.f}, sustain{1.f}, release{.075f};
     float attackCurve{1.f}, decayCurve{2.f}, releaseCurve{2.f};
 };
-enum class FilterMode { Low, High, Band, Notch, Peak, Comb };
+enum class FilterMode { Low, High, Band, Notch, Peak, Comb, Ladder, Formant };
 struct Filter {
     bool enabled{};
     FilterMode mode{FilterMode::Low};
@@ -110,7 +112,7 @@ struct Effect {
     bool enabled{true};
     float wet{1.f}, drive{.25f}, time{.25f}, timeR{.25f}, rate{.3f}, feedback{.35f},
           depth{.35f}, frequency{.5f}, resonance{.1f}, gain{}, frequency2{5000.f},
-          gain2{}, width{1.f};
+          gain2{}, width{1.f}, damp{.2f}, preDelay{};
     bool sync{};
     Filter filter;
 };
@@ -118,7 +120,7 @@ struct Patch {
     std::string name{"Init"}, author{"Elexerum"}, category{"Init"};
     // format: 0 = Init, 1 = Serum 1 (.fxp), 2 = Serum 2 (.SerumPreset), 3 = Elexerum (.elxp / Factory)
     int format{}, polyphony{16};
-    bool legato{}, modified{};
+    bool legato{}, modified{}, serialFilters{}, glideAlways{};
     float master{.7f}, tuning{}, bendUp{2.f}, bendDown{2.f}, glide{};
     std::array<Osc, 5> osc;
     std::array<Envelope, 4> env;
@@ -140,7 +142,7 @@ std::shared_ptr<Patch> importFile(const std::filesystem::path& path,
                                   const std::filesystem::path& library = {});
 
 // Native .elxp serialization / deserialization
-std::vector<std::uint8_t> serializeElxp(const Patch& patch);
+std::vector<std::uint8_t> serializeElxp(const Patch& patch, bool embedCustomTables = true);
 std::shared_ptr<Patch> parseElxp(std::span<const std::uint8_t> bytes,
                                  const std::filesystem::path& origin = {},
                                  const std::filesystem::path& library = {},

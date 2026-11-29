@@ -273,8 +273,7 @@ public:
         return result;
     }
 
-    std::shared_ptr<const Table> table(SV path) {
-        const auto file = find(path, "Tables");
+    std::shared_ptr<const Table> tableFromFile(const fs::path& file) {
         if (file.empty()) return {};
         if (auto i = cachedTables.find(file); i != cachedTables.end()) return i->second;
         auto raw = audio(file);
@@ -283,21 +282,32 @@ public:
         if (raw->left.size() % cycleSize || raw->left.size() > 256 * cycleSize) {
             frameSize = readWaveClmFrameSize(file, frameSize);
         }
-        if (frameSize < 16 || frameSize > 65536 || raw->left.size() % frameSize ||
-            raw->left.size() / frameSize > 256) return {};
-        std::vector<float> data;
-        const auto frames = raw->left.size() / frameSize;
-        data.resize(frames * cycleSize);
+        size_t frames = 0;
+        if (frameSize >= 16 && frameSize <= 65536 && raw->left.size() % frameSize == 0 &&
+            raw->left.size() / frameSize <= 256) {
+            frames = raw->left.size() / frameSize;
+        } else {
+            // Flexible user WAV import: split into up to 64 frames or treat short file as single cycle
+            frames = raw->left.size() <= 4096 ? 1 : std::clamp<size_t>(raw->left.size() / cycleSize, 1, 64);
+            frameSize = std::max<size_t>(16, raw->left.size() / frames);
+        }
+        std::vector<float> data(frames * cycleSize);
         for (size_t f = 0; f < frames; ++f)
             for (int i = 0; i < cycleSize; ++i) {
                 const double pos = i * static_cast<double>(frameSize) / cycleSize;
                 const auto j = static_cast<size_t>(pos);
-                data[f * cycleSize + i] = mix(raw->left[f * frameSize + j],
-                    raw->left[f * frameSize + (j + 1) % frameSize], static_cast<float>(pos - j));
+                const size_t base = f * frameSize;
+                const size_t i0 = std::min(base + j, raw->left.size() - 1);
+                const size_t i1 = std::min(base + (j + 1) % frameSize, raw->left.size() - 1);
+                data[f * cycleSize + i] = mix(raw->left[i0], raw->left[i1], static_cast<float>(pos - j));
             }
         auto table = makeTable(std::move(data));
         cachedTables.emplace(file, table);
         return table;
+    }
+
+    std::shared_ptr<const Table> table(SV path) {
+        return tableFromFile(find(path, "Tables"));
     }
 
 private:
@@ -512,14 +522,24 @@ void shapeLfo(LFO& lfo, std::vector<float> x, const std::vector<float>& y, const
 Filter getFilter(SV name)
 {
     Filter f;
-    if (name.starts_with("MgL") || name.starts_with("Ladder") || name.starts_with("Low") ||
+    if (name.starts_with("Ladder") || name.starts_with("Acid") || name == "MgL24" || name == "MgL18") {
+        f.mode = FilterMode::Ladder;
+        f.stages = 2;
+        return f;
+    }
+    if (name.find("Formant") != SV::npos || name.find("Vowel") != SV::npos || name.starts_with("Fmnt")) {
+        f.mode = FilterMode::Formant;
+        f.stages = 1;
+        return f;
+    }
+    if (name.starts_with("MgL") || name.starts_with("Low") ||
         name.starts_with("L")) f.mode = FilterMode::Low;
     else if (name.starts_with("H")) f.mode = FilterMode::High;
     else if (name.starts_with("Notch") || name == "BandReject" || name.starts_with("N")) f.mode = FilterMode::Notch;
     else if (name.starts_with("B")) f.mode = FilterMode::Band;
     else if (name.starts_with("P")) f.mode = FilterMode::Peak;
     else if (name.starts_with("Comb") || name.starts_with("Flange")) f.mode = FilterMode::Comb;
-    if (name.find("24") != SV::npos || name.find("18") != SV::npos || name.starts_with("Ladder"))
+    if (name.find("24") != SV::npos || name.find("18") != SV::npos)
         f.stages = 2;
     return f;
 }
@@ -767,6 +787,8 @@ Effect fx2(Patch& p, SV key, const Value& q)
         e.time = std::clamp(q.n("kParamDecay", q.n("kParamDelay", 30) * .1f), .2f, 10.f);
         e.width = unit(q.n("kParamWidth", 75) * .01f);
         e.wet = unit(q.n("kParamWet", 30) * .01f);
+        e.damp = unit(q.n("kParamDamp", q.n("kParamHighCut", 35)) * .01f);
+        e.preDelay = std::clamp(q.n("kParamPreDelay", 0.f) * .001f, 0.f, 0.25f);
         if (key == "FXConv") issue(p, "Convolution approximated with algorithmic reverb");
     } else if (key == "FXChorus" || key == "FXFlanger" || key == "FXPhaser" || key == "FXHyperD") {
         e.kind = key == "FXPhaser" ? FxKind::Phaser : key == "FXFlanger" ? FxKind::Flanger : FxKind::Chorus;
@@ -880,6 +902,7 @@ void readSerum2(Patch& p, Assets& assets, View b)
     p.polyphony = std::clamp(static_cast<int>(global.n("kParamPolyCount", 16)), 1, 32);
     if (global.n("kParamMonoToggle") > .5f) p.polyphony = 1;
     p.legato = p.polyphony == 1 && global.n("kParamLegato") > .5f;
+    p.glideAlways = global.n("kParamPortamentoAlways", global.n("kParamAlways")) > .5f;
     p.glide = std::clamp(global.n("kParamPortamentoTime"), 0.f, 3.f);
     p.bendUp = std::clamp(std::abs(global.n("kParamBendRangeUp", 2)), 0.f, 48.f);
     p.bendDown = std::clamp(std::abs(global.n("kParamBendRangeDown", 2)), 0.f, 48.f);
@@ -1532,6 +1555,13 @@ std::shared_ptr<Patch> importFile(const std::filesystem::path& path,
     if (!file.read(reinterpret_cast<char*>(bytes.data()), size))
         throw std::runtime_error("Could not read the preset");
     return importPreset(std::move(bytes), path, library);
+}
+
+std::shared_ptr<const Table> loadWavetableFile(const std::filesystem::path& path)
+{
+    Patch dummy;
+    Assets assets(dummy);
+    return assets.tableFromFile(path);
 }
 
 } // namespace elexerum
