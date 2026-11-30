@@ -933,6 +933,7 @@ void readSerum2(Patch& p, Assets& assets, View b)
         const auto& q = module.params();
         const auto& route = state.get("RoutingSlot" + suffix).params();
         o.enabled = q.n("kParamEnable", i == 0 ? 1.f : 0.f) > .5f;
+        o.builtinTableIndex = -1;
         if (!o.enabled && !usedAsWarp[i]) { o.table.reset(); continue; }
         const auto dest = route.s("kParamRoutingDest", i == 0 ? "kRoutingDestFilter" : "kRoutingDestDirect");
         const auto toFx = unit(.01f * std::max(route.n("kParamFXBus1Level"), route.n("kParamFXBus2Level")));
@@ -1321,6 +1322,7 @@ void readSerum1(Patch& p, Assets& assets, View b)
         if (o.warps[0].source >= 0 && o.warps[0].source < 3) o.warps[0].source = 1 - i;
         auto ref = fixedString(state, 0x3c08 + i * 512, 512);
         o.label = ref.empty() ? "Saw" : std::filesystem::path(ref).stem().string();
+        o.builtinTableIndex = -1;
         o.table.reset();
         if (!o.enabled && !usedAsWarp) continue;
         const auto start = i == 0 ? 0 : aBytes;
@@ -1347,7 +1349,8 @@ void readSerum1(Patch& p, Assets& assets, View b)
     n.loop = setting(0x24, 0) < .5f;
     auto noisePath = fixedString(state, 0x4008, 512);
     n.label = noisePath.empty() ? "White" : fs::path(noisePath).stem().string();
-    if (n.enabled) {
+    const bool noiseUsedAsWarp = stepped(param(168), {23}) == 21 || stepped(param(169), {23}) == 21;
+    if (n.enabled || noiseUsedAsWarp) {
         const auto start = aBytes + bBytes;
         const int channels = noiseChannels == 1 || noiseChannels == 2 ? noiseChannels : noiseInfo == 2 ? 2 : 1;
         if (start < sampleData.size() && (sampleData.size() - start) % (4 * channels) == 0) {

@@ -2,7 +2,7 @@
 
 [Русская версия](README.ru.md)
 
-**Elexerum** is a standalone, native macOS VST3 wavetable synthesizer that imports **Serum 1 (`.fxp`)**, **Serum 2 (`.SerumPreset`)**, and native **Elexerum (`.elxp`)** presets — complete with a built-in **32-preset factory bank**, **18 multi-frame wavetables** (+ custom `.wav` wavetable loading), interactive 2D/3D wavetable morphing, live modulation rings with drag-and-drop assignment, **4-pole ZDF Ladder 24** & **Formant Vowel** filters with Serial (`1→2`) routing, drawable step-snap LFOs (1–8), a 12-module FX rack with **3-band OTT + live GR meters**, **RBJ Biquad EQ**, **4-channel Hadamard FDN Reverb**, and a switchable **Oscilloscope / FFT Spectrum Analyzer**.
+**Elexerum** is a standalone, native macOS VST3 wavetable synthesizer that imports **Serum 1 (`.fxp`)**, **Serum 2 (`.SerumPreset`)**, and native **Elexerum (`.elxp`)** presets — complete with a built-in **80-preset factory bank** (iconic world-hit synths + expressive acoustic & electric instruments), **30 multi-frame wavetables** (+ custom `.wav` wavetable loading), interactive 2D/3D wavetable morphing, live modulation rings with drag-and-drop assignment, **4-pole ZDF Ladder 24** & **Formant Vowel** filters with Serial (`1→2`) routing, drawable step-snap LFOs (1–8), a 12-module FX rack with **3-band OTT + live GR meters**, **RBJ Biquad EQ**, **4-channel Hadamard FDN Reverb**, and a switchable **Oscilloscope / FFT Spectrum Analyzer**.
 
 Built as a Universal Binary (`arm64` Apple Silicon + `x86_64` Intel) for macOS 12 and later, with zero external runtime dependencies.
 
@@ -20,11 +20,11 @@ Built as a Universal Binary (`arm64` Apple Silicon + `x86_64` Intel) for macOS 1
 
 - **Serum 1, Serum 2 & Lossless `.elxp` v2 Preset Support**
   - Opens Serum 1 (`.fxp`) and Serum 2 (`.SerumPreset`) presets directly — wavetables, oscillators A–C, Sub, Noise/Sample, SFZ multisamples (including note names, `default_path`, velocity layers, and loop regions), granular oscillators, envelopes, dual filters, LFO curves, macros, modulation matrix, and FX chains.
-  - **Built-in Factory Bank (32 Presets)** across Bass, Lead, Pad, Pluck, Keys, and FX — with all 8 named macros wired on every preset, instant live search, and persistent **★ Favorites**.
+  - **Built-in Factory Bank (80 Presets)** across **Bass, Lead, Pad, Pluck, Keys, Brass, Strings, and FX** — spanning iconic world-hit synth timbres (DX7 EP, TX81Z Lately Bass, M1 House Organ, Juno-106, OB-Xa Jump, CS-80 Blade Runner, D-50 Fantasia, Solina Strings, G-Funk Whistle, Deadmau5 Pluck, Acid 303, Hard Sync, 8-bit NES) and expressive instrument imitations (Grand Piano, Hammond B3, Wurlitzer, Clavinet, Accordion, Nylon & Funk Guitar, Slap & Upright Bass, Symphonic Strings, Solo Cello, Sax, Flute, Trumpet, French Horns, Sitar, Marimba, Steelpan) — with all 8 named macros wired on every preset, instant live search, and persistent **★ Favorites**.
   - **Lossless Native `.elxp` v2 Format** — embeds custom/imported wavetables (zlib-compressed), full 256-point LFO curves, sample/granular fields, and filter/FX routing so tweaking and saving any Serum or custom patch preserves its exact sound.
 - **Flagship Multi-Tab Interface (`OSC` / `FX` / `MATRIX` / `PRESETS`)**
   - **Live Modulation Rings & Drag-and-Drop**: Modulated knobs display outer range arcs + live animated value indicators. Drag any `ENV 1–4`, `LFO 1–8`, or `Macro 1–8` pill onto a knob — or right-click any knob — to assign or clear modulations instantly.
-  - **OSC**: 2D/3D wavetable displays (drag vertically to morph `WT POS`), **18 built-in multi-frame wavetables** + **Load Custom `.wav` Wavetable…**, per-oscillator unison (1–16), detune, `OCT`/`SEMI`/`FINE`, `RND` phase, stacking, **Dual Warp (`W1`/`W2`)** with FM/PD/AM/Ring source menus, routing (`F1` / `F2` / `D`), Sub & pitched Noise modules, **Dual Voice Filter (`1→2` Serial / `1‖2` Parallel)** with **Ladder 24**, **Formant Vowel**, **Comb**, and interactive X/Y response plot, 4 Envelopes with draggable curve tension, and **8 drawable LFOs** with step Grid Snap (`4`/`8`/`16`).
+  - **OSC**: 2D/3D wavetable displays (drag vertically to morph `WT POS`), **30 built-in multi-frame wavetables** (7 categories including Acoustic & Winds) + **Load Custom `.wav` Wavetable…**, per-oscillator unison (1–16), detune, `OCT`/`SEMI`/`FINE`, `RND` phase, stacking, **Dual Warp (`W1`/`W2`)** with FM/PD/AM/Ring source menus, routing (`F1` / `F2` / `D`), Sub & pitched Noise modules, **Dual Voice Filter (`1→2` Serial / `1‖2` Parallel)** with **Ladder 24**, **Formant Vowel**, **Comb**, and interactive X/Y response plot, 4 Envelopes with draggable curve tension, and **8 drawable LFOs** with step Grid Snap (`4`/`8`/`16`).
   - **FX**: Interactive 12-module Serum-style FX rack with power bypass, mod-safe `↑`/`↓` reordering, add/remove, **Distortion** (+ post-filter), **Hyper/Dimension (4-voice)**, **Chorus**, **Flanger**, **Phaser**, **3-Band OTT Multiband Compressor** (+ live L/M/H GR meters), **2-Band RBJ Biquad EQ** (Shelf/Cut/Peak + Q), **FX Filter**, **Musical BPM Stereo Delay** (+ tape damping), **4-Channel Hadamard FDN Reverb** (+ pre-delay & damping), **Stereo Width**, and **Freq Shift**.
   - **MATRIX**: Full categorized `NSMenu` pickers for all 38 sources, all 29 targets, and every active FX slot parameter, with live animated modulation activity bars.
   - **Workflow & Performance Dock**: **32-step Undo/Redo** (`Cmd+Z` / `Cmd+Shift+Z`), **A/B Compare**, switchable **Oscilloscope ↔ 32-band FFT Spectrum Analyzer**, stereo peak meter, 8 named automatable macros, Pitch/Mod wheels, and a 4-octave keyboard with **polyphonic QWERTY playing** (`A W S E D F…`, `Z`/`X` octave shift).
@@ -35,7 +35,7 @@ Built as a Universal Binary (`arm64` Apple Silicon + `x86_64` Intel) for macOS 1
 
 ### Option 1: macOS Installer (`.pkg`)
 
-1. Download or open [`dist/Elexerum-0.3.0-macOS.pkg`](dist/Elexerum-0.3.0-macOS.pkg).
+1. Download or open [`dist/Elexerum-0.4.0-macOS.pkg`](dist/Elexerum-0.4.0-macOS.pkg).
 2. Double-click the `.pkg` file (or right-click → **Open** if macOS Gatekeeper prompts for an unsigned installer).
 3. Install `Elexerum.vst3` to `/Library/Audio/Plug-Ins/VST3/` (system-wide) or `~/Library/Audio/Plug-Ins/VST3/` (current user only).
 4. In your DAW (Ableton Live, Reaper, Bitwig, Cubase, FL Studio, etc.), enable VST3 system folders and rescan plug-ins.
@@ -56,7 +56,7 @@ Requires macOS 12+ and Xcode Command Line Tools (`xcode-select --install`). All 
 # Build Apple Silicon only
 ELEXERUM_ARCHS=arm64 ./build.sh
 
-# Build macOS installer -> dist/Elexerum-0.3.0-macOS.pkg
+# Build macOS installer -> dist/Elexerum-0.4.0-macOS.pkg
 ./scripts/build-pkg.sh
 ```
 
@@ -72,7 +72,7 @@ ELEXERUM_ARCHS=arm64 ./build.sh
 ## Compatibility & Verification
 
 - Elexerum uses its own DSP engine, so filter resonance, warp curves, granular synthesis, and effects can differ from Serum. Convolution reverb is approximated with 4-channel Hadamard FDN reverb, parallel FX buses are folded into the main chain, and spectral oscillators play their source sample directly. Any skipped routes or missing assets are shown in **Import log**.
-- Verified on Apple Silicon: **32/32** factory presets (`.elxp` roundtrip + audio), DSP regression suite (custom wavetable roundtrip, polyphony voice release, Ladder/Formant/Biquad/FDN stability), **66/66** Serum 1 & Serum 2 test presets, **47/47** Steinberg VST3 Validator tests, and headless host smoke tests (editor import, MIDI timing, bit-exact state roundtrip).
+- Verified on Apple Silicon: **80/80** factory presets (`.elxp` roundtrip, macro/FX audit + audio), **30/30** multi-frame wavetables, **6/6** DSP regression tests (custom wavetable roundtrip, polyphony voice release, ZDF Ladder/Formant/Biquad/FDN stability, bipolar LFO delay neutrality, 48kHz Downsample transparency), **66/66** Serum 1 & Serum 2 test presets, **47/47** Steinberg VST3 Validator tests, and headless host smoke tests (editor import, MIDI timing, bit-exact state roundtrip).
 
 ```bash
 # Verify factory bank + DSP regression suite (optionally pass a folder of Serum / .elxp presets)
@@ -84,9 +84,9 @@ ELEXERUM_ARCHS=arm64 ./build.sh
 
 ```text
 ├── src/
-│   ├── Model.hpp / Model.cpp      # Preset model & 18 multi-frame 9-band FFT wavetables
+│   ├── Model.hpp / Model.cpp      # Preset model & 30 multi-frame 9-band FFT wavetables
 │   ├── Presets.mm                 # Lossless .elxp v2 JSON serializer & custom wavetable codec
-│   ├── FactoryPresets.cpp         # 32 built-in studio factory presets (all macros wired)
+│   ├── FactoryPresets.cpp         # 80 built-in iconic & instrument factory presets (all macros wired)
 │   ├── Import.cpp                 # Serum 1 (.fxp), Serum 2 (CBOR/Zstd), WAV/FLAC & SFZ importer
 │   ├── Engine.hpp / Engine.cpp    # Polyphonic DSP, Ladder 24, Formant, Biquad EQ, OTT, FDN Reverb
 │   ├── Plugin.hpp / Plugin.cpp    # Steinberg VST3 processor/controller, telemetry & ELXRVST2 state

@@ -41,7 +41,7 @@ struct BuiltinTableInfo {
     const char* name;
     const char* category;
 };
-inline constexpr int builtinTableCount = 18;
+inline constexpr int builtinTableCount = 30;
 const BuiltinTableInfo& builtinTableInfo(int index);
 int findBuiltinTable(std::string_view idOrName);
 std::shared_ptr<const Table> builtinTable(int index);

@@ -17,7 +17,7 @@ using namespace Steinberg::Vst;
 
 inline constexpr TUID classId = INLINE_UID(0x4E8C7A21,0x9B3F4D62,0xA7E51C84,0x3D62F910);
 inline constexpr const char* product = "Elexerum";
-inline constexpr const char* version = "0.3.0";
+inline constexpr const char* version = "0.4.0";
 
 class Plugin final : public IComponent, public IAudioProcessor, public IEditController,
                      public IMidiMapping, public IProcessContextRequirements {
@@ -73,6 +73,7 @@ public:
     int activeVoices() const { return voicesCount.load(std::memory_order_relaxed); }
     float envTelemetry(int i) const { return i >= 0 && i < 4 ? envLevel[i].load(std::memory_order_relaxed) : 0.f; }
     float lfoTelemetry(int i) const { return i >= 0 && i < 8 ? lfoPos[i].load(std::memory_order_relaxed) : 0.f; }
+    float lfoFadeTelemetry(int i) const { return i >= 0 && i < 10 ? lfoFade[i].load(std::memory_order_relaxed) : 1.f; }
     float sourceTelemetry(int src) const { return src >= 0 && src < 39 ? modSrc[src].load(std::memory_order_relaxed) : 0.f; }
     float fxGrTelemetry(int slot, int band) const {
         return (slot >= 0 && slot < 24 && band >= 0 && band < 3)
@@ -107,6 +108,7 @@ private:
     std::atomic<int> voicesCount{};
     std::array<std::atomic<float>, 4> envLevel{};
     std::array<std::atomic<float>, 8> lfoPos{};
+    std::array<std::atomic<float>, 10> lfoFade{};
     std::array<std::atomic<float>, 39> modSrc{};
     std::array<std::array<std::atomic<float>, 3>, 24> fxGr{};
     static constexpr std::size_t scopeSize = 1024;

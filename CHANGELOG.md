@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.4.0 — 2026-11-30
+
+### Added — 80-Preset Iconic & Instrument Factory Bank + 30 Multi-Frame Wavetables
+- **12 New Multi-Frame Wavetables (30 Total, 7 Categories)** including a new **Acoustic & Winds** category:
+  - `DX Tine EP` (Yamaha DX7 14:1 tine chime + warm FM body), `FM Slap / Lately` (TX81Z 90s house/funk bass), `Bowed Strings` (Helmholtz violin/cello wooden body formants), `Plucked String` (Karplus/guitar pluck-point comb, nylon to steel), `Breath Flute` (overblown bamboo/concert flute chiff), `Reed & Clarinet` (hollow odd-harmonic clarinet to conical sax), `Acoustic Piano` (hammer-struck concert grand harmonic envelope), `Sitar & Koto` (jawari curved-bridge buzz), `Vintage Juno / OB` (Juno-106 / OB-Xa saw + sub-square + PWM), `Airy Vox & Fairlight` (80s Fairlight/D-50 breathy choir), `Retro 8-Bit Bank` (4-bit NES triangle, duty pulses, SID saw+pulse, arcade DAC), and `Mallet & Steelpan` (marimba, vibraphone, Trinidad steel drum).
+  - Wavetable selector menu now dynamically discovers all built-in categories.
+- **48 New Studio-Crafted Factory Presets (80 Total across 8 Categories)** — every preset has all 8 named macros wired, expressive envelopes/velocity, and distinct sound design:
+  - **World-Hit Iconic Synths**: `M1 Organ House Bass`, `Lately FM Funk Bass`, `Daft Funky Talkbox Bass`, `80s Synthwave Arp Bass`, `Phonk Cowbell Sub`, `Future Garage Donk`, `80s Van Halen Jump Lead`, `G-Funk West Coast Whistle`, `Hard Sync Classic Rock`, `EDM Festival Big Room`, `Hyperpop Glitch Lead`, `Trance Acid Screamer`, `DX7 80s Ballad EP`, `Hammond B3 Rotary Organ`, `Wurlitzer Soul Reed`, `Funk Clavinet D6`, `Juno-106 Poly Keys`, `Deadmau5 Progressive Pluck`, `Kygo Tropical Marimba`, `Blade Runner CS-80 Pad`, `D-50 Fantasia Air Pad`, `Stranger Things Analog Pad`, `Fairlight Breath Choir`, `Lo-Fi Tape Clouds`, `80s Jump OB-Xa Brass`, `Hans Zimmer Braaam`, `70s Solina String Machine`, `80s Stranger Arp Pulse`, `8-Bit Arcade Powerup`, `Berlin Techno Chord Stab`, `Cyberpunk Laser Sweep`.
+  - **Expressive Acoustic & Electric Instrument Imitations**: `Slap Electric Bass`, `Upright Acoustic Bass`, `Expressive Synth Sax`, `Celtic Breath Flute`, `Concert Grand Piano`, `Gothic Pipe Organ`, `Parisian Accordion`, `Nylon Acoustic Guitar`, `Electric Funk Guitar`, `Trinidad Steelpan`, `Mystic Indian Sitar`, `Pizzicato Concert Strings`, `Jazz Trumpet Solo`, `Epic French Horns`, `Symphonic String Ensemble`, `Solo Expressive Cello`, `Cinematic Tremolo Strings`.
+- **Expanded Preset Browser Categories**: Added dedicated **Brass** and **Strings** category filters (12 filter pills total).
+
+### Fixed — 15 DSP, Importer, UI & Tooling Bugfixes
+- **ZDF Ladder 24dB Filter Feedback Math**: Added the missing `(1 - G)` integrator factor in the 4-pole ZDF state sum (`S`), fixing inaccurate cutoff/resonance and gain distortion at medium-to-high cutoffs.
+- **Bipolar LFO Delay / Rise Pitch Offset**: Applied LFO delay/rise fade *after* unipolar-to-bipolar conversion (and synced live UI telemetry), so delayed bipolar vibrato stays dead in tune (`0.0`) instead of pulling pitch flat during delay.
+- **Analog Mono Glide Tuning Bug**: Fixed a miswired bipolar `ModWheel -> Master Tuning` route that pulled every note 60 cents flat when ModWheel was at 0 (now routes `LFO 1` vibrato scaled by `ModWheel`).
+- **Serum 1 & Serum 2 Custom Wavetable Data Loss on Save/Reload**: Reset `builtinTableIndex = -1` when importing Serum 1/2 oscillators so saving as `.elxp` or persisting edited DAW state (`ELXRVST2` overlay) preserves imported wavetables instead of overwriting them with built-in defaults.
+- **QWERTY Keyboard Stuck Notes on Octave Shift**: Mapped pressed keys to their exact triggered MIDI notes so pressing `Z`/`X` while holding notes releases cleanly.
+- **Downsample (`Distortion` Crush) Transparency at 48/96 kHz**: Sample-rate-normalized the hold step so `drive = 0` is bit-transparent across all host sample rates.
+- **OTT Upward Compression Silence Gate & GR Meter Reset**: Added a smooth noise-floor gate below `-54 dB` so quiet reverb tails aren't boosted by `+10 dB`, and cleared GR meters when `MIX` is `0%`.
+- **RBJ Biquad EQ Shelf `Q` & Bypass State**: Made the `Q` knob active in Low/High Shelf modes and cleared biquad filter state when a band is flat/bypassed.
+- **Oscillator `Warp::Off` Bandwidth Penalty**: Stopped unused `Warp::Off` slots with leftover amounts from needlessly rolling off FFT wavetable harmonics.
+- **Mono/Poly Switching & Legato Glide**: Cleared stale mono `held` note entries when switching polyphony, pruned `held` safely on `noteOff`, and updated `glissFrom` when returning to a held mono note.
+- **Live Modulation Ring Scaling**: Fixed 2× over-scaling on bipolar `Pan`, `Warp1`, `Warp2`, `FxWidth`, and `FxGain` knobs and added LFO fade awareness.
+- **Undo / Redo / A|B Macro Sync**: Restored VST3 Macro 1–8 parameter values when undoing/redoing or A/B switching between patches with different macros.
+- **Defensive DSP Guards & Importer/Tooling**: Added bounds checks in `sourceValue()`, `tempo` clamping in `Engine::tick()`, Serum 1 disabled-noise `kFM_NOISE` sample loading, full source-file staleness checks in `verify.sh`, and expanded `tools/probe.cpp` to audit all 30 wavetables, all 80 factory presets (wired macros + FX indices), and 0.4.0 DSP regressions.
+- Updated macOS installer to `dist/Elexerum-0.4.0-macOS.pkg`.
+
 ## 0.3.0 — 2026-11-29
 
 ### Added — Flagship Sound Design, Modulation UX & DSP Overhaul

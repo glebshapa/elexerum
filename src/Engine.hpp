@@ -22,6 +22,7 @@ public:
     int activeVoiceCount() const { return liveVoices; }
     float envTelemetry(int i) const { return i >= 0 && i < 4 ? liveEnv[i] : 0.f; }
     float lfoTelemetry(int i) const { return i >= 0 && i < 8 ? liveLfo[i] : 0.f; }
+    float lfoFadeTelemetry(int i) const { return i >= 0 && i < 10 ? liveLfoFade[i] : 1.f; }
     float sourceTelemetry(int src) const { return src >= 0 && src < 39 ? liveSources[src] : 0.f; }
     float fxGrTelemetry(int slot, int band) const {
         return (slot >= 0 && slot < 24 && band >= 0 && band < 3) ? fx[slot].gr[band] : 0.f;
@@ -74,7 +75,7 @@ private:
         std::array<FilterState,2> filter;
         std::array<Filter,2> modelFilter;
         std::array<float,2> coef{};
-        std::array<float,10> lfoPhase{}, lfoIncrement{};
+        std::array<float,10> lfoPhase{}, lfoIncrement{}, lfoFade{};
         std::array<float,39> sources{};
     };
     struct BiquadState {
@@ -120,6 +121,7 @@ private:
     std::array<float,4> liveEnv{};
     std::array<float,8> liveLfo{};
     std::array<float,10> freeLfoPhase{};
+    std::array<float,10> liveLfoFade{};
     std::array<float,39> liveSources{};
     bool pedal{};
     unsigned control{};

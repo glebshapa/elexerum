@@ -469,6 +469,8 @@ tresult Plugin::render(ProcessData& data, Sample** outs, int channels)
         envLevel[i].store(engine.envTelemetry(i), std::memory_order_relaxed);
     for (int i = 0; i < 8; ++i)
         lfoPos[i].store(engine.lfoTelemetry(i), std::memory_order_relaxed);
+    for (int i = 0; i < 10; ++i)
+        lfoFade[i].store(engine.lfoFadeTelemetry(i), std::memory_order_relaxed);
     for (int i = 0; i < 39; ++i)
         modSrc[i].store(engine.sourceTelemetry(i), std::memory_order_relaxed);
     for (int s = 0; s < 24; ++s)

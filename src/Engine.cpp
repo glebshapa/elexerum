@@ -19,9 +19,16 @@ float filterCoef(float normalized, float sr) {
 float filterCoefHz(float hz, float sr) {
     return std::tan(pi * std::clamp(hz / sr, .00002f, .43f));
 }
-float sourceValue(const std::array<float,39>& src, const Mod& mod) {
+float sourceValue(const std::array<float,39>& src, const std::array<float,10>& lfoFade, const Mod& mod) {
+    if (mod.source <= 0 || mod.source >= 39) return 0.f;
     const float x = src[mod.source];
-    return (mod.bipolar ? 2.f * x - 1.f : x) * mod.amount * (mod.aux ? src[mod.aux] : 1.f);
+    const float fade = (mod.source >= 6 && mod.source < 16) ? lfoFade[mod.source - 6] : 1.f;
+    float aux = 1.f;
+    if (mod.aux > 0 && mod.aux < 39) {
+        aux = src[mod.aux];
+        if (mod.aux >= 6 && mod.aux < 16) aux *= lfoFade[mod.aux - 6];
+    }
+    return (mod.bipolar ? 2.f * x - 1.f : x) * fade * mod.amount * aux;
 }
 bool oscHasSignal(const Osc& o) {
     return o.table != nullptr || o.sample != nullptr || o.kind == OscKind::Noise || !o.regions.empty();
@@ -176,7 +183,7 @@ Stereo Engine::FilterState::run(Stereo in, const Filter& f, float g, float sr)
             float& s1 = poles[c][0].two;
             float& s2 = poles[c][1].one;
             float& s3 = poles[c][1].two;
-            const float S = G3 * s0 + G2 * s1 + G * s2 + s3;
+            const float S = (1.f - G) * (G3 * s0 + G2 * s1 + G * s2 + s3);
             float u = (x * comp - k * S) * invDen;
             u = std::tanh(u * (1.f + 0.6f * unit(f.drive)));
             auto stage = [&](float inS, float& st) {
@@ -362,6 +369,7 @@ void Engine::reset(const Patch* patch)
     liveEnv = {};
     liveLfo = {};
     freeLfoPhase = {};
+    liveLfoFade.fill(1.f);
     liveSources = {};
     pedal = false;
     heldCount = 0;
@@ -389,6 +397,7 @@ void Engine::updatePatch(const Patch* patch)
     std::copy_n(p->effects.begin(), fxCount, fxModel.begin());
 
     // Gracefully release voices beyond a reduced polyphony limit (prevents ghost voices)
+    if (!prev || prev->polyphony != p->polyphony) heldCount = 0;
     const int limit = std::clamp(p->polyphony, 1, static_cast<int>(voices.size()));
     for (int i = limit; i < static_cast<int>(voices.size()); ++i) {
         if (voices[i].key >= 0) {
@@ -533,7 +542,7 @@ void Engine::noteOn(int note, int id, int channel, float velocity, float tuning)
 void Engine::noteOff(int note, int id, int channel, float velocity)
 {
     if (!p) return;
-    if (p->polyphony == 1) {
+    if (heldCount > 0) {
         for (int i = heldCount-1; i >= 0; --i) {
             const auto& n = held[i];
             if (channel != n.channel || (id >= 0 && n.id >= 0 ? id != n.id : note != n.key)) continue;
@@ -552,6 +561,7 @@ void Engine::noteOff(int note, int id, int channel, float velocity)
             } else {
                 begin(v, n.key, n.id, n.channel, n.velocity, v.noteFloat, n.tuning);
             }
+            glissFrom = static_cast<float>(n.key);
             control = 0;
             return;
         }
@@ -581,8 +591,9 @@ void Engine::updateVoice(Voice& v, const Parameters& params, float tempo)
         const float phase = lfo.free ? wrap(freeLfoPhase[i] + lfo.phase) :
                             lfo.oneShot ? std::min(1.f, v.lfoPhase[i]) : wrap(v.lfoPhase[i]);
         const float elapsed = v.seconds - lfo.delay;
-        const float fade = elapsed < 0 ? 0 : lfo.rise > 0 ? unit(elapsed / lfo.rise) : 1.f;
-        s[6+i] = fade * evalLfoCurve(lfo, phase);
+        const float fade = elapsed < 0 ? 0.f : lfo.rise > 0 ? unit(elapsed / lfo.rise) : 1.f;
+        v.lfoFade[i] = fade;
+        s[6+i] = evalLfoCurve(lfo, phase);
         v.lfoIncrement[i] = hz * dt;
     }
     s[16] = v.velocity; s[17] = v.key / 127.f; s[18] = params[Pressure]; s[19] = v.aftertouch;
@@ -607,7 +618,7 @@ void Engine::updateVoice(Voice& v, const Parameters& params, float tempo)
         for (int w = 0; w < 2; ++w) v.osc[i].warp[w] = o.warps[w].amount;
     }
     for (const auto& m : p->mods) {
-        const float a = sourceValue(s,m);
+        const float a = sourceValue(s, v.lfoFade, m);
         const int i = m.index;
         if (i < 0) continue;
         if (i < 5) {
@@ -684,7 +695,9 @@ void Engine::updateVoice(Voice& v, const Parameters& params, float tempo)
                 mix(1.f, 1.35f - .65f * std::abs(cross), o.blend) / std::sqrt(static_cast<float>(unison));
             d.left[j] = weight * panLeft(spread);
             d.right[j] = weight * panRight(spread);
-            const float mod = 1.f + 5.f * (std::abs(d.warp[0])+std::abs(d.warp[1]));
+            const float w0 = o.warps[0].mode != Warp::Off ? std::abs(d.warp[0]) : 0.f;
+            const float w1 = o.warps[1].mode != Warp::Off ? std::abs(d.warp[1]) : 0.f;
+            const float mod = 1.f + 5.f * (w0 + w1);
             const float h = sr * .45f / std::max(hz*mod,1.f);
             d.band[j] = h >= 1024.f ? 0 : std::clamp(1+static_cast<int>(std::ceil(std::log2(512.f / h))),1,tableBands-1);
         }
@@ -863,6 +876,7 @@ Stereo Engine::effect(Stereo in, const Effect& e, EffectState& s, float tempo)
     if (!e.enabled) { s.gr = {}; return in; }
     const float wet = unit(e.wet);
     if (wet < .00001f) {
+        s.gr = {};
         if (!s.count) return in;
         if (e.kind != FxKind::Delay && e.kind != FxKind::Reverb &&
             e.kind != FxKind::Chorus && e.kind != FxKind::Flanger) return in;
@@ -878,7 +892,7 @@ Stereo Engine::effect(Stereo in, const Effect& e, EffectState& s, float tempo)
                 return std::tanh(gain*x);
             };
             if (e.variant == 1) {
-                s.phase += (44100.f * dt) / (1.f + 23.f * unit(e.drive));
+                s.phase += 1.f / (1.f + 23.f * unit(e.drive) * (sr / 44100.f));
                 if (s.phase >= 1.f) { s.phase = wrap(s.phase); s.held = in; }
                 out = s.held;
             } else out = {curve(in.l),curve(in.r)};
@@ -1039,8 +1053,10 @@ Stereo Engine::effect(Stereo in, const Effect& e, EffectState& s, float tempo)
                     if (env > threshold) {
                         gain = std::pow(threshold / env, invRatio);
                     } else if (env < threshold * 0.45f) {
-                        // Upward OTT lift capped at +10dB
-                        gain = std::min(3.16f, std::pow((threshold * 0.45f) / env, 0.38f));
+                        // Upward OTT lift capped at +10dB, smoothly gated below -54dB so silent tails stay clean
+                        const float gate = unit((env - 0.0004f) / 0.0025f);
+                        const float lift = std::min(3.16f, std::pow((threshold * 0.45f) / env, 0.38f));
+                        gain = mix(1.f, lift, gate);
                     }
                     // Normalized telemetry: 0..1 activity (compression down or upward lift)
                     const float grMag = mag > 1.e-4f ? std::clamp(std::abs(std::log2(std::max(gain, 0.05f))) * 0.45f, 0.f, 1.f) : 0.f;
@@ -1074,14 +1090,19 @@ Stereo Engine::effect(Stereo in, const Effect& e, EffectState& s, float tempo)
                 st.z2[1] = c.b2 * x.r - c.a2 * yr;
                 return {yl, yr};
             };
+            const float shelfQ = 0.50f + 1.5f * unit(e.resonance);
             Stereo y = in;
             if (loMode == 1 || std::abs(e.gain) > 0.05f) {
                 const int bqType = loMode == 1 ? 3 : loMode == 2 ? 2 : 0;
-                y = runBq(y, makeBiquad(bqType, e.frequency, e.gain, loMode == 0 ? 0.75f : q, sr), s.eqLo);
+                y = runBq(y, makeBiquad(bqType, e.frequency, e.gain, loMode == 0 ? shelfQ : q, sr), s.eqLo);
+            } else {
+                s.eqLo.clear();
             }
             if (hiMode == 1 || std::abs(e.gain2) > 0.05f) {
                 const int bqType = hiMode == 1 ? 4 : hiMode == 2 ? 2 : 1;
-                y = runBq(y, makeBiquad(bqType, e.frequency2, e.gain2, hiMode == 0 ? 0.75f : q, sr), s.eqHi);
+                y = runBq(y, makeBiquad(bqType, e.frequency2, e.gain2, hiMode == 0 ? shelfQ : q, sr), s.eqHi);
+            } else {
+                s.eqHi.clear();
             }
             out = y;
             break;
@@ -1110,6 +1131,7 @@ Stereo Engine::effect(Stereo in, const Effect& e, EffectState& s, float tempo)
 Stereo Engine::tick(const Parameters& params, float tempo)
 {
     if (!p) return {};
+    tempo = std::isfinite(tempo) ? std::clamp(tempo, 20.f, 500.f) : 120.f;
     const bool pressed = params[SustainPedal] >= .5f;
     if (pedal && !pressed)
         for (auto& v : voices)
@@ -1130,7 +1152,7 @@ Stereo Engine::tick(const Parameters& params, float tempo)
         // Apply newest voice's LfoRate modulation if active
         for (const auto& m : p->mods) {
             if (m.target == ModTarget::LfoRate && m.index == l) {
-                inc *= std::exp2(std::clamp(sourceValue(liveSources, m), -1.f, 1.f) * 5.f);
+                inc *= std::exp2(std::clamp(sourceValue(liveSources, liveLfoFade, m), -1.f, 1.f) * 5.f);
             }
         }
         freeLfoPhase[l] = wrap(freeLfoPhase[l] + inc);
@@ -1198,6 +1220,7 @@ Stereo Engine::tick(const Parameters& params, float tempo)
     liveVoices = activeCount;
     if (newest) {
         liveSources = newest->sources;
+        liveLfoFade = newest->lfoFade;
         for (int i = 0; i < 4; ++i) liveEnv[i] = newest->envelope[i].value;
         for (int i = 0; i < 8; ++i) {
             const auto& lfo = p->lfos[i];
@@ -1215,8 +1238,10 @@ Stereo Engine::tick(const Parameters& params, float tempo)
                 const float ph = wrap(freeLfoPhase[i] + lfo.phase);
                 if (i < 8) liveLfo[i] = ph;
                 liveSources[6+i] = evalLfoCurve(lfo, ph);
+                liveLfoFade[i] = 1.f;
             } else {
                 liveSources[6+i] = 0.f;
+                liveLfoFade[i] = 0.f;
             }
         }
         for (int i = 0; i < 8; ++i) liveSources[25+i] = params[Macro1+i];
@@ -1231,7 +1256,7 @@ Stereo Engine::tick(const Parameters& params, float tempo)
         for (const auto& m : p->mods) {
             if (m.target < ModTarget::FxWet || m.index < 0 || static_cast<size_t>(m.index) >= fxCount) continue;
             auto& e = fxModel[m.index];
-            const float a = sourceValue(liveSources, m);
+            const float a = sourceValue(liveSources, liveLfoFade, m);
             switch (m.target) {
                 case ModTarget::FxWet: e.wet += a; break;
                 case ModTarget::FxDrive: e.drive += a; break;

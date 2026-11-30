@@ -111,6 +111,18 @@ constexpr std::array<BuiltinTableInfo, builtinTableCount> kBuiltinTables{{
     {"brass_ensemble",   "Brass Ensemble",   "Keys & Organ"},
     {"sync_lead",        "Sync Lead",        "Classic"},
     {"sub_harmonics",    "Sub Harmonics",    "Bass & Growl"},
+    {"dx_tine_ep",       "DX Tine EP",       "Keys & Organ"},
+    {"lately_fm_bass",   "FM Slap / Lately", "Bass & Growl"},
+    {"bowed_strings",    "Bowed Strings",    "Acoustic & Winds"},
+    {"plucked_nylon",    "Plucked String",   "Acoustic & Winds"},
+    {"breath_flute",     "Breath Flute",     "Acoustic & Winds"},
+    {"reed_sax_clari",   "Reed & Clarinet",  "Acoustic & Winds"},
+    {"grand_piano_harm", "Acoustic Piano",   "Keys & Organ"},
+    {"sitar_drone",      "Sitar & Koto",     "Acoustic & Winds"},
+    {"vintage_juno_saw", "Vintage Juno / OB","Classic"},
+    {"wavestation_vox",  "Airy Vox & Fairlight", "Vocal & Pad"},
+    {"chiptune_nes",     "Retro 8-Bit Bank", "Digital"},
+    {"mallet_marimba",   "Mallet & Steelpan","FM & Bells"},
 }};
 
 void normalizeFrame(float* frame)
@@ -376,7 +388,6 @@ std::shared_ptr<const Table> buildBuiltinTable(int index)
                 }
             });
         case 17: // Sub Harmonics (16 frames: pure sub -> warm tape 2nd/3rd harmonics -> gritty neuro sub)
-        default:
             return synthFrames(16, [](int, float m, float* dst) {
                 for (int i = 0; i < cycleSize; ++i) {
                     const float ph = 2.f * pi * static_cast<float>(i) / cycleSize;
@@ -385,6 +396,216 @@ std::shared_ptr<const Table> buildBuiltinTable(int index)
                                   + 0.35f * m * m * std::sin(3.f * ph)
                                   + 0.18f * m * m * std::sin(5.f * ph);
                     dst[i] = std::tanh(y * (1.f + 1.6f * m));
+                }
+            });
+        case 18: // DX Tine EP (32 frames: Yamaha DX7 warm sine body -> sparkling 14:1 & 7:1 tine attack)
+            return synthFrames(32, [](int, float m, float* dst) {
+                const float bodyIdx = 0.25f + 1.85f * m;
+                const float tineAmt = 0.08f + 0.62f * m * m;
+                const float tineIdx = 0.35f + 2.6f * m;
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float ph = 2.f * pi * static_cast<float>(i) / cycleSize;
+                    const float body = std::sin(ph + bodyIdx * std::sin(ph));
+                    const float tine = std::sin(ph + tineIdx * std::sin(14.f * ph))
+                                     + 0.45f * std::sin(2.f * ph + 0.8f * tineIdx * std::sin(7.f * ph));
+                    dst[i] = body + tineAmt * tine;
+                }
+            });
+        case 19: // FM Slap / Lately (32 frames: TX81Z Lately Bass -> punchy 90s house & metallic slap funk)
+            return synthFrames(32, [](int, float m, float* dst) {
+                const float idx1 = 0.55f + 3.4f * m;
+                const float idx2 = 0.4f + 2.2f * m * m;
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float ph = 2.f * pi * static_cast<float>(i) / cycleSize;
+                    const float mod = std::sin(2.f * ph + idx2 * std::sin(ph));
+                    const float car1 = std::sin(ph + idx1 * mod);
+                    const float car2 = std::sin(2.f * ph + (0.4f + 1.5f * m) * std::sin(3.f * ph));
+                    dst[i] = std::tanh((car1 + (0.28f + 0.32f * m) * car2) * (1.1f + 0.8f * m));
+                }
+            });
+        case 20: // Bowed Strings (32 frames: Helmholtz violin/cello spectrum with wooden body formants)
+            return synthFrames(32, [](int, float m, float* dst) {
+                const int maxH = 10 + static_cast<int>(m * 36.f);
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float ph = 2.f * pi * static_cast<float>(i) / cycleSize;
+                    float y = 0.f;
+                    for (int h = 1; h <= maxH; ++h) {
+                        const float hf = static_cast<float>(h);
+                        const float body = 1.f
+                            + 0.65f * std::exp(-0.22f * (hf - 2.6f) * (hf - 2.6f))
+                            + (0.55f + 0.75f * m) * std::exp(-0.06f * (hf - 9.5f) * (hf - 9.5f))
+                            + 0.45f * m * std::exp(-0.03f * (hf - 19.f) * (hf - 19.f));
+                        const float slope = std::pow(hf, -(1.32f - 0.38f * m));
+                        y += (body * slope) * std::sin(ph * hf + 0.23f * std::sin(hf * 0.7f));
+                    }
+                    dst[i] = y;
+                }
+            });
+        case 21: // Plucked String (32 frames: Karplus/guitar pluck-point harmonic comb, warm nylon -> crisp steel)
+            return synthFrames(32, [](int, float m, float* dst) {
+                const float beta = mix(0.33f, 0.14f, m);
+                const float roll = mix(1.75f, 1.05f, m);
+                const int maxH = 12 + static_cast<int>(m * 36.f);
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float ph = 2.f * pi * static_cast<float>(i) / cycleSize;
+                    float y = 0.f;
+                    for (int h = 1; h <= maxH; ++h) {
+                        const float hf = static_cast<float>(h);
+                        const float comb = std::abs(std::sin(pi * hf * beta)) + 0.14f;
+                        const float wood = 1.f + 0.45f * std::exp(-0.28f * (hf - 3.f) * (hf - 3.f));
+                        y += (comb * wood / std::pow(hf, roll)) * std::sin(ph * hf);
+                    }
+                    dst[i] = y;
+                }
+            });
+        case 22: // Breath Flute (32 frames: bamboo/concert flute fundamental -> airy overblown chiff harmonics)
+            return synthFrames(32, [](int, float m, float* dst) {
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float ph = 2.f * pi * static_cast<float>(i) / cycleSize;
+                    float y = 1.0f * std::sin(ph)
+                            + (0.28f + 0.48f * m) * std::sin(2.f * ph + 0.25f)
+                            + (0.08f + 0.34f * m) * std::sin(3.f * ph + 0.5f)
+                            + (0.03f + 0.22f * m * m) * std::sin(4.f * ph)
+                            + (0.01f + 0.16f * m * m) * std::sin(5.f * ph + 0.4f)
+                            + (0.10f * m * m) * std::sin(6.f * ph)
+                            + (0.07f * m * m) * std::sin(7.f * ph);
+                    dst[i] = y;
+                }
+            });
+        case 23: // Reed & Clarinet (32 frames: hollow odd-harmonic clarinet -> conical brassy saxophone/oboe)
+            return synthFrames(32, [](int, float m, float* dst) {
+                const int maxH = 15 + static_cast<int>(m * 25.f);
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float ph = 2.f * pi * static_cast<float>(i) / cycleSize;
+                    float y = 0.f;
+                    for (int h = 1; h <= maxH; ++h) {
+                        const float hf = static_cast<float>(h);
+                        const float parity = (h % 2 == 1) ? 1.0f : (0.08f + 0.92f * m);
+                        const float f1 = 1.f + (0.65f + 0.7f * m) * std::exp(-0.14f * (hf - (3.f + 3.f * m)) * (hf - (3.f + 3.f * m)));
+                        const float f2 = 1.f + 0.65f * m * std::exp(-0.07f * (hf - 11.f) * (hf - 11.f));
+                        y += (parity * f1 * f2 / std::pow(hf, 1.25f - 0.3f * m)) * std::sin(ph * hf);
+                    }
+                    dst[i] = std::tanh(y * (1.0f + 0.55f * m));
+                }
+            });
+        case 24: // Acoustic Piano (32 frames: soft felt pianissimo -> bright concert grand forte attack)
+            return synthFrames(32, [](int, float m, float* dst) {
+                const int maxH = 6 + static_cast<int>(m * 34.f);
+                const float roll = mix(1.95f, 1.02f, m);
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float ph = 2.f * pi * static_cast<float>(i) / cycleSize;
+                    float y = 0.f;
+                    for (int h = 1; h <= maxH; ++h) {
+                        const float hf = static_cast<float>(h);
+                        // Hammer strike point ~1/7.5 of string length + rich lower body
+                        const float hammer = 0.22f + 0.78f * std::abs(std::sin(pi * hf / 7.5f));
+                        const float body = h <= 4 ? 1.18f : 1.0f;
+                        const float phaseShift = 0.04f * hf * hf * m; // subtle piano wire dispersion
+                        y += (body * hammer / std::pow(hf, roll)) * std::sin(ph * hf + phaseShift);
+                    }
+                    dst[i] = y;
+                }
+            });
+        case 25: // Sitar & Koto (32 frames: jawari curved-bridge sympathetic comb harmonics)
+            return synthFrames(32, [](int, float m, float* dst) {
+                const float combFreq = 0.11f + 0.21f * m;
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float ph = 2.f * pi * static_cast<float>(i) / cycleSize;
+                    float y = 0.75f * std::sin(ph);
+                    for (int h = 2; h <= 44; ++h) {
+                        const float hf = static_cast<float>(h);
+                        const float jawari = 0.5f + 0.5f * std::cos(2.f * pi * hf * combFreq - m * 3.f);
+                        const float peak = 1.f + 0.85f * std::exp(-0.03f * (hf - (8.f + 16.f * m)) * (hf - (8.f + 16.f * m)));
+                        y += (jawari * peak / std::pow(hf, 0.88f)) * std::sin(ph * hf + 0.18f * hf);
+                    }
+                    dst[i] = std::tanh(y * 1.15f);
+                }
+            });
+        case 26: // Vintage Juno / OB (32 frames: warm analog saw -> saw+sub square -> OB-Xa double saw + PWM)
+            return synthFrames(32, [](int, float m, float* dst) {
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float p = static_cast<float>(i) / cycleSize;
+                    const float saw1 = 2.f * wrap(p + 0.5f) - 1.f;
+                    const float saw2 = 2.f * wrap(p + 0.5f + 0.19f * m) - 1.f;
+                    const float pw = mix(0.50f, 0.22f, m);
+                    const float sq = p < pw ? 1.f : -1.f;
+                    const float warm = std::sin(2.f * pi * p);
+                    const float blend = (1.f - 0.35f * m) * saw1 + 0.42f * m * saw2
+                                      + (0.35f * std::sin(pi * m) + 0.25f * m) * sq
+                                      + 0.22f * (1.f - m) * warm;
+                    dst[i] = std::tanh(blend * 1.15f);
+                }
+            });
+        case 27: // Airy Vox & Fairlight (32 frames: 80s Fairlight/D-50 breathy choir + shimmering upper halo)
+            return synthFrames(32, [](int, float m, float* dst) {
+                const float f1 = mix(3.2f, 5.8f, m);
+                const float f2 = mix(7.5f, 16.5f, m);
+                const float f3 = mix(19.f, 28.f, m);
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float ph = 2.f * pi * static_cast<float>(i) / cycleSize;
+                    float y = 0.85f * std::sin(ph) + 0.32f * std::sin(2.f * ph) + 0.16f * std::sin(3.f * ph);
+                    for (int h = 2; h <= 38; ++h) {
+                        const float hf = static_cast<float>(h);
+                        const float g1 = 0.55f * std::exp(-0.22f * (hf - f1) * (hf - f1));
+                        const float g2 = 0.48f * std::exp(-0.12f * (hf - f2) * (hf - f2));
+                        const float g3 = 0.32f * m * std::exp(-0.08f * (hf - f3) * (hf - f3));
+                        y += (g1 + g2 + g3) / std::sqrt(hf) * std::sin(ph * hf + 0.4f * m * hf);
+                    }
+                    dst[i] = y;
+                }
+            });
+        case 28: // Retro 8-Bit Bank (16 frames: NES 4-bit tri, 50/25/12.5/6% pulse, SID saw+pulse, crunchy DAC)
+            return synthFrames(16, [](int f, float m, float* dst) {
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float p = static_cast<float>(i) / cycleSize;
+                    float y = 0.f;
+                    if (f <= 2) {
+                        // Authentic 4-bit stepped NES triangle
+                        const float tri = 1.f - 4.f * std::abs(wrap(p + 0.25f) - 0.5f);
+                        const float steps = f == 0 ? 7.5f : f == 1 ? 5.5f : 3.5f;
+                        y = std::round(tri * steps) / steps;
+                    } else if (f <= 7) {
+                        // NES / GameBoy duty-cycle pulses (50%, 37.5%, 25%, 12.5%, 6.25%)
+                        constexpr float duties[5]{0.50f, 0.375f, 0.25f, 0.125f, 0.0625f};
+                        y = p < duties[f - 3] ? 1.f : -1.f;
+                    } else if (f <= 11) {
+                        // C64 SID hybrid saw + pulse & hard-sync ring
+                        const float saw = 2.f * wrap(p + 0.5f) - 1.f;
+                        const float sq = p < 0.25f ? 1.f : -1.f;
+                        const float k = static_cast<float>(f - 7);
+                        y = std::round((0.55f * saw + 0.45f * sq * std::cos(2.f * pi * p * k)) * 7.f) / 7.f;
+                    } else {
+                        // Arcade 4-bit wave-RAM stepped FM/ring chime
+                        const float k = static_cast<float>(f - 10) * 2.f;
+                        const float raw = std::sin(2.f * pi * p + 2.4f * std::sin(2.f * pi * p * k));
+                        y = std::round(raw * 6.f) / 6.f;
+                    }
+                    dst[i] = y;
+                }
+            });
+        case 29: // Mallet & Steelpan (32 frames: wooden marimba -> vibraphone -> Trinidad steel drum)
+        default:
+            return synthFrames(32, [](int, float m, float* dst) {
+                for (int i = 0; i < cycleSize; ++i) {
+                    const float ph = 2.f * pi * static_cast<float>(i) / cycleSize;
+                    // Marimba: 1 + 4 (2 octaves) + 10 (wood bar)
+                    const float marimba = std::sin(ph)
+                                        + 0.36f * std::sin(4.f * ph + 0.4f)
+                                        + 0.14f * std::sin(10.f * ph);
+                    // Vibraphone: pure 1 + 4 + shimmering 9
+                    const float vibe = std::sin(ph)
+                                     + 0.28f * std::sin(4.f * ph)
+                                     + 0.18f * std::sin(9.f * ph + 0.6f)
+                                     + 0.10f * std::sin(12.f * ph);
+                    // Steelpan: tuned 1 + 2 + 3 + 4 + bright harmonic shimmer
+                    const float pan = std::sin(ph)
+                                    + 0.52f * std::sin(2.f * ph + 0.2f)
+                                    + 0.38f * std::sin(3.f * ph)
+                                    + 0.25f * std::sin(4.f * ph + 0.5f)
+                                    + 0.20f * std::sin(6.f * ph)
+                                    + 0.16f * std::sin(ph + 1.8f * std::sin(5.f * ph));
+                    if (m < 0.5f) dst[i] = mix(marimba, vibe, m * 2.f);
+                    else dst[i] = mix(vibe, pan, (m - 0.5f) * 2.f);
                 }
             });
     }

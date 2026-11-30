@@ -502,6 +502,7 @@ void remapFxModsErase(Patch& p, size_t removed) {
     bool _dragHighlight;
     int _playing;
     std::set<int> _qwertyNotes;
+    std::unordered_map<unichar, int> _qwertyKeyMap;
     int _qwertyOctave;
     int _tab;            // 0=OSC, 1=FX, 2=MATRIX, 3=PRESETS
     int _selFilter;      // 0 or 1
@@ -610,6 +611,7 @@ void remapFxModsErase(Patch& p, size_t removed) {
     if (_playing >= 0) { _plugin->preview(_playing, false); _playing = -1; }
     for (int n : _qwertyNotes) _plugin->preview(n, false);
     _qwertyNotes.clear();
+    _qwertyKeyMap.clear();
     if (_activeDragHit && _activeDragHit->vstParam < ParamCount) {
         _plugin->endParam(_activeDragHit->vstParam);
     }
@@ -662,14 +664,27 @@ void remapFxModsErase(Patch& p, size_t removed) {
     _redoStack.clear();
 }
 
+- (void)syncMacrosFromPatch:(const std::shared_ptr<const Patch>&)prev to:(const std::shared_ptr<const Patch>&)next
+{
+    if (!prev || !next || prev->macros == next->macros) return;
+    for (int m = 0; m < 8; ++m) {
+        const ParamID pid = static_cast<ParamID>(Macro1 + m);
+        _plugin->beginParam(pid);
+        _plugin->editParam(pid, next->macros[m]);
+        _plugin->endParam(pid);
+    }
+}
+
 - (void)undoPatch
 {
     if (_undoStack.empty()) return;
+    auto old = _patch;
     _redoStack.push_back(_patch);
     auto prev = _undoStack.back();
     _undoStack.pop_back();
     _patch = prev;
     _plugin->updateLive(prev);
+    [self syncMacrosFromPatch:old to:prev];
     _status = @"Undo";
     [self setNeedsDisplay:YES];
 }
@@ -677,11 +692,13 @@ void remapFxModsErase(Patch& p, size_t removed) {
 - (void)redoPatch
 {
     if (_redoStack.empty()) return;
+    auto old = _patch;
     _undoStack.push_back(_patch);
     auto next = _redoStack.back();
     _redoStack.pop_back();
     _patch = next;
     _plugin->updateLive(next);
+    [self syncMacrosFromPatch:old to:next];
     _status = @"Redo";
     [self setNeedsDisplay:YES];
 }
@@ -689,15 +706,20 @@ void remapFxModsErase(Patch& p, size_t removed) {
 - (void)toggleAB
 {
     if (!_slotB) {
-        _slotB = std::make_shared<Patch>(*_patch);
+        auto snap = std::make_shared<Patch>(*_patch);
+        for (int m = 0; m < 8; ++m) snap->macros[m] = static_cast<float>(_plugin->getParamNormalized(Macro1 + m));
+        _slotB = snap;
         _inSlotB = true;
         _status = @"Copied current patch to Slot B";
     } else {
-        auto cur = _patch;
-        _patch = _slotB;
+        auto cur = std::make_shared<Patch>(*_patch);
+        for (int m = 0; m < 8; ++m) cur->macros[m] = static_cast<float>(_plugin->getParamNormalized(Macro1 + m));
+        auto next = _slotB;
+        _patch = next;
         _slotB = cur;
         _inSlotB = !_inSlotB;
         _plugin->updateLive(_patch);
+        [self syncMacrosFromPatch:cur to:next];
         _status = _inSlotB ? @"Switched to Slot B" : @"Switched to Slot A";
     }
     [self setNeedsDisplay:YES];
@@ -804,7 +826,13 @@ void remapFxModsErase(Patch& p, size_t removed) {
     ModRingInfo info{};
     if (!_patch) return info;
     float minDelta = 0.f, maxDelta = 0.f, liveDelta = 0.f;
-    const float scale = (target == ModTarget::Pitch || target == ModTarget::Tuning) ? 24.f : 1.f;
+    float scale = 1.f;
+    if (target == ModTarget::Pitch) scale = (idx == 3) ? 96.f : 24.f;
+    else if (target == ModTarget::Tuning) scale = 24.f;
+    else if (target == ModTarget::Pan || target == ModTarget::Warp1 || target == ModTarget::Warp2) scale = 2.f;
+    else if (target == ModTarget::FxGain) scale = 1.5f;
+    else if (target == ModTarget::FxWidth && idx >= 0 && static_cast<size_t>(idx) < _patch->effects.size() &&
+             _patch->effects[idx].kind == FxKind::Width) scale = 2.f;
     for (const auto& m : _patch->mods) {
         if (m.target != target || m.index != idx || m.source <= 0) continue;
         info.active = true;
@@ -814,8 +842,10 @@ void remapFxModsErase(Patch& p, size_t removed) {
         minDelta += lo;
         maxDelta += hi;
         const float src = _plugin->sourceTelemetry(m.source);
-        const float aux = m.aux > 0 ? _plugin->sourceTelemetry(m.aux) : 1.f;
-        liveDelta += (m.bipolar ? 2.f * src - 1.f : src) * amt * aux;
+        const float fade = (m.source >= 6 && m.source < 16) ? _plugin->lfoFadeTelemetry(m.source - 6) : 1.f;
+        float aux = m.aux > 0 ? _plugin->sourceTelemetry(m.aux) : 1.f;
+        if (m.aux >= 6 && m.aux < 16) aux *= _plugin->lfoFadeTelemetry(m.aux - 6);
+        liveDelta += (m.bipolar ? 2.f * src - 1.f : src) * fade * amt * aux;
     }
     if (info.active) {
         info.minVal = unit(baseVal + minDelta);
@@ -829,9 +859,9 @@ void remapFxModsErase(Patch& p, size_t removed) {
 - (std::vector<BrowserItem>)browserItems
 {
     std::vector<BrowserItem> list;
-    // 0=All, 1=Favorites, 2=Factory, 3=Bass, 4=Lead, 5=Pad, 6=Pluck, 7=Keys, 8=FX, 9=Folder
-    constexpr const char* catNames[]{"All", "Fav", "Factory", "Bass", "Lead", "Pad", "Pluck", "Keys", "FX", "Folder"};
-    const std::string wantCat = catNames[std::clamp(_presetCat, 0, 9)];
+    // 0=All, 1=Favorites, 2=Factory, 3=Bass, 4=Lead, 5=Pad, 6=Pluck, 7=Keys, 8=Brass, 9=Strings, 10=FX, 11=Folder
+    constexpr const char* catNames[]{"All", "Fav", "Factory", "Bass", "Lead", "Pad", "Pluck", "Keys", "Brass", "Strings", "FX", "Folder"};
+    const std::string wantCat = catNames[std::clamp(_presetCat, 0, 11)];
     auto lower = [](const std::string& s) {
         std::string r = s;
         std::transform(r.begin(), r.end(), r.begin(), [](unsigned char c) { return std::tolower(c); });
@@ -847,16 +877,16 @@ void remapFxModsErase(Patch& p, size_t removed) {
                lower(item.formatTag).find(q) != std::string::npos;
     };
 
-    if (_presetCat != 9) {
+    if (_presetCat != 11) {
         const int n = factoryPresetCount();
         for (int i = 0; i < n; ++i) {
             const auto& m = factoryPresetMeta(i);
-            if (_presetCat >= 3 && _presetCat <= 8 && m.category != wantCat) continue;
+            if (_presetCat >= 3 && _presetCat <= 10 && m.category != wantCat) continue;
             BrowserItem item{true, i, "factory:" + m.name, m.name, m.category, m.author, "FACTORY", m.description, {}};
             if (matches(item)) list.push_back(std::move(item));
         }
     }
-    if (_presetCat == 0 || _presetCat == 1 || _presetCat == 9) {
+    if (_presetCat == 0 || _presetCat == 1 || _presetCat == 11) {
         for (NSURL* u in _bank) {
             auto path = filePath(u);
             NSString* ext = u.pathExtension.lowercaseString;
@@ -908,13 +938,17 @@ void remapFxModsErase(Patch& p, size_t removed) {
 - (void)showWavetableMenuForOsc:(int)i at:(NSRect)r
 {
     NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Wavetable"];
-    constexpr const char* cats[]{"Classic", "Bass & Growl", "FM & Bells", "Vocal & Pad", "Keys & Organ", "Digital"};
-    for (const char* cat : cats) {
-        NSMenuItem* subItem = [[NSMenuItem alloc] initWithTitle:[NSString stringWithUTF8String:cat] action:nil keyEquivalent:@""];
+    std::vector<std::string> cats;
+    for (int k = 0; k < builtinTableCount; ++k) {
+        std::string c(builtinTableInfo(k).category);
+        if (std::find(cats.begin(), cats.end(), c) == cats.end()) cats.push_back(std::move(c));
+    }
+    for (const auto& cat : cats) {
+        NSMenuItem* subItem = [[NSMenuItem alloc] initWithTitle:str(cat) action:nil keyEquivalent:@""];
         NSMenu* sub = [[NSMenu alloc] initWithTitle:subItem.title];
         for (int k = 0; k < builtinTableCount; ++k) {
             const auto& info = builtinTableInfo(k);
-            if (std::strcmp(info.category, cat) != 0) continue;
+            if (cat != info.category) continue;
             const bool cur = _patch->osc[i].builtinTableIndex == k;
             [sub addItem:[ElexerumMenuTarget itemWithTitle:[NSString stringWithUTF8String:info.name] checked:cur block:^{
                 [self mutatePatch:^(Patch& p) {
@@ -2859,8 +2893,10 @@ void remapFxModsErase(Patch& p, size_t removed) {
         // Live animated source telemetry tick inside amount bar
         if (m.source > 0) {
             const float sv = _plugin->sourceTelemetry(m.source);
-            const float av = m.aux > 0 ? _plugin->sourceTelemetry(m.aux) : 1.f;
-            const float liveNorm = unit(0.5f + 0.5f * std::clamp(((m.bipolar ? 2.f * sv - 1.f : sv) * m.amount * av) / maxRange, -1.f, 1.f));
+            const float fade = (m.source >= 6 && m.source < 16) ? _plugin->lfoFadeTelemetry(m.source - 6) : 1.f;
+            float av = m.aux > 0 ? _plugin->sourceTelemetry(m.aux) : 1.f;
+            if (m.aux >= 6 && m.aux < 16) av *= _plugin->lfoFadeTelemetry(m.aux - 6);
+            const float liveNorm = unit(0.5f + 0.5f * std::clamp(((m.bipolar ? 2.f * sv - 1.f : sv) * fade * m.amount * av) / maxRange, -1.f, 1.f));
             const CGFloat lx = NSMinX(amtR) + liveNorm * NSWidth(amtR);
             stroke({lx, NSMinY(amtR) + 2}, {lx, NSMaxY(amtR) - 2}, accent(1), 2.0);
         }
@@ -2913,13 +2949,13 @@ void remapFxModsErase(Patch& p, size_t removed) {
     panel(box(16, 72, 188, 476), 0x181F1C, 0x2E3A33, 10);
     label(@"CATEGORIES", box(28, 84, 160, 14), 9.5, rgb(0x88998E), NSFontWeightBold, NSTextAlignmentLeft, true);
 
-    constexpr const char* cats[10]{
-        "All Presets", "★ Favorites", "Factory Bank", "Bass", "Lead", "Pad", "Pluck", "Keys", "FX / Arp", "Folder / Serum"
+    constexpr const char* cats[12]{
+        "All Presets", "★ Favorites", "Factory Bank", "Bass", "Lead", "Pad", "Pluck", "Keys", "Brass", "Strings", "FX / Arp", "Folder / Serum"
     };
-    for (int c = 0; c < 10; ++c) {
-        NSRect cr = box(26, 104 + c * 28, 168, 24);
+    for (int c = 0; c < 12; ++c) {
+        NSRect cr = box(26, 102 + c * 24, 168, 21);
         drawPill([NSString stringWithUTF8String:cats[c]], cr, _presetCat == c, NSPointInRect(_mouse, cr),
-                 c == 1 ? accent(4) : accent(0), 10.0);
+                 c == 1 ? accent(4) : accent(0), 9.5);
         [self addButton:cr action:[self, c] {
             self->_presetCat = c;
             self->_presetScroll = 0;
@@ -2927,7 +2963,7 @@ void remapFxModsErase(Patch& p, size_t removed) {
         }];
     }
 
-    stroke({26, 392}, {194, 392}, rgb(0x2B3730));
+    stroke({26, 394}, {194, 394}, rgb(0x2B3730));
     NSRect openB = box(26, 404, 168, 28);
     NSRect scanB = box(26, 438, 168, 28);
     NSRect saveB = box(26, 472, 168, 28);
@@ -3267,7 +3303,7 @@ void remapFxModsErase(Patch& p, size_t removed) {
     [dialog beginWithCompletionHandler:^(NSModalResponse result) {
         if (result != NSModalResponseOK || !dialog.URL) return;
         [self updateBank:dialog.URL];
-        self->_presetCat = 9;
+        self->_presetCat = 11;
         self->_presetScroll = 0;
         self->_status = [NSString stringWithFormat:@"Scanned %lu presets in %@",
                          (unsigned long)self->_bank.count, dialog.URL.lastPathComponent];
@@ -3589,7 +3625,7 @@ void remapFxModsErase(Patch& p, size_t removed) {
         const int ei = std::clamp(_selEnv, 0, 3);
         const int seg = _draggingEnvCurve;
         const float delta = static_cast<float>((p.y - _dragOrigin.y) / 45.0);
-        const float nextCurve = std::clamp(_envCurveStart * std::exp2(seg == 1 ? delta : delta), 0.15f, 8.f);
+        const float nextCurve = std::clamp(_envCurveStart * std::exp2(delta), 0.15f, 8.f);
         [self mutatePatch:^(Patch& patch) {
             if (seg == 1) patch.env[ei].attackCurve = nextCurve;
             else if (seg == 2) patch.env[ei].decayCurve = nextCurve;
@@ -3748,24 +3784,33 @@ void remapFxModsErase(Patch& p, size_t removed) {
     }
     if (event.isARepeat || cmd) return;
     if (chars.length > 0) {
-        unichar c = std::tolower([chars characterAtIndex:0]);
+        const unichar c = std::tolower([chars characterAtIndex:0]);
         if (c == 'z') { _qwertyOctave = std::max(1, _qwertyOctave - 1); [self setNeedsDisplay:YES]; return; }
         if (c == 'x') { _qwertyOctave = std::min(6, _qwertyOctave + 1); [self setNeedsDisplay:YES]; return; }
-    }
-    const int note = [self qwertyNoteForChars:chars];
-    if (note >= 0 && !_qwertyNotes.count(note)) {
-        _qwertyNotes.insert(note);
-        _plugin->preview(note, true);
-        [self setNeedsDisplay:YES];
+        const int note = [self qwertyNoteForChars:chars];
+        if (note >= 0 && !_qwertyKeyMap.count(c)) {
+            _qwertyKeyMap[c] = note;
+            if (_qwertyNotes.insert(note).second) _plugin->preview(note, true);
+            [self setNeedsDisplay:YES];
+        }
     }
 }
 
 - (void)keyUp:(NSEvent*)event
 {
-    const int note = [self qwertyNoteForChars:event.charactersIgnoringModifiers];
-    if (note >= 0 && _qwertyNotes.erase(note)) {
-        _plugin->preview(note, false);
-        [self setNeedsDisplay:YES];
+    NSString* chars = event.charactersIgnoringModifiers;
+    if (chars.length == 0) return;
+    const unichar c = std::tolower([chars characterAtIndex:0]);
+    auto it = _qwertyKeyMap.find(c);
+    if (it != _qwertyKeyMap.end()) {
+        const int note = it->second;
+        _qwertyKeyMap.erase(it);
+        bool stillHeld = false;
+        for (const auto& kv : _qwertyKeyMap) if (kv.second == note) { stillHeld = true; break; }
+        if (!stillHeld && _qwertyNotes.erase(note)) {
+            _plugin->preview(note, false);
+            [self setNeedsDisplay:YES];
+        }
     }
 }
 
